@@ -3,6 +3,7 @@ const User = require("../models/User");
 const Conversation = require("../models/Conversation");
 const Message = require("../models/Message");
 const MessageReport = require("../models/MessageReport");
+const Block = require("../models/Block");
 const { REMOVED_MESSAGE_TEXT } = require("../constants/message");
 
 const CONVERSATION_FIELDS =
@@ -129,6 +130,24 @@ const createConversation = async (req, res) => {
     }
 
     // Reopening a DM returns the existing conversation and its history.
+    const blocked = await Block.exists({
+      $or: [
+        {
+          blocker: req.user._id,
+          blocked: { $in: otherIds },
+        },
+        {
+          blocker: { $in: otherIds },
+          blocked: req.user._id,
+        },
+      ],
+    });
+
+    if (blocked) {
+      return res.status(403).json({
+        error: "Unable to create conversation with selected users",
+      });
+    }
     if (type === 0) {
       const existing = await Conversation.findOne({
         type: 0,
@@ -245,13 +264,37 @@ const sendMessage = async (req, res) => {
 
   try {
     // Checking the conversation ID alone would let outsiders send messages.
-    const membership = await Conversation.exists({
+    const conversation = await Conversation.findOne({
       _id: id,
       members: req.user._id,
-    });
+    }).select("type members");
 
-    if (!membership) {
-      return res.status(404).json({ error: "Conversation not found" });
+    if (!conversation) {
+      return res.status(404).json({
+        error: "Conversation not found",
+      });
+    }
+
+    // Prevent messages in blocked direct conversations.
+    if (conversation.type === 0) {
+      const recipientId = conversation.members.find(
+        (memberId) => String(memberId) !== String(req.user._id)
+      );
+
+      if (recipientId) {
+        const blocked = await Block.exists({
+          $or: [
+            { blocker: req.user._id, blocked: recipientId },
+            { blocker: recipientId, blocked: req.user._id },
+          ],
+        });
+
+        if (blocked) {
+          return res.status(403).json({
+            error: "Unable to send message in this conversation",
+          });
+        }
+      }
     }
 
     const message = await Message.create({
@@ -259,7 +302,6 @@ const sendMessage = async (req, res) => {
       sender: req.user._id,
       content: content.trim(),
     });
-
     // Keep recently active conversations at the top of the list.
     // The message is already saved, so a failure here is logged while the
     // request still succeeds; that avoids prompting a duplicate resend.

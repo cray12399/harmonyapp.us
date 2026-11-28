@@ -8,6 +8,7 @@ const Conversation = require("../models/Conversation");
 const Message = require("../models/Message");
 const MessageReport = require("../models/MessageReport");
 const Friendship = require("../models/Friendship");
+const Block = require("../models/Block");
 const RevokedToken = require("../models/RevokedToken");
 const app = require("../server");
 
@@ -70,6 +71,7 @@ let friendship;
 const revoked = new Set();
 
 before(async () => {
+  replace(Block, "exists", async () => null);
   replace(User, "findById", (id) =>
     query(String(id) === String(callerId) ? caller : other)
   );
@@ -78,9 +80,22 @@ before(async () => {
   );
   replace(User, "find", () => query([other]));
 
-  replace(Conversation, "findOne", (filter) =>
-    query(filter.type === 1 ? group : dm)
-  );
+  replace(Conversation, "findOne", (filter) => {
+    if (filter._id && filter.type === undefined) {
+      const conversation = [dm, group].find(
+        (item) =>
+          item &&
+          String(item._id) === String(filter._id) &&
+          item.members.some(
+            (id) => String(id) === String(filter.members)
+          )
+      );
+
+      return query(conversation ?? null);
+    }
+
+    return query(filter.type === 1 ? group : dm);
+  });
   replace(Conversation, "findOneAndUpdate", async (filter) => {
     if (!group || !group.members.some((id) => String(id) === String(filter.members))) {
       return null;

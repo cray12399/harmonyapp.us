@@ -2,7 +2,7 @@
 const mongoose = require("mongoose");
 const User = require("../models/User");
 const Friendship = require("../models/Friendship");
-
+const Block = require("../models/Block");
 
 const FRIENDSHIP_STATUS = {
   PENDING: 0,
@@ -48,6 +48,19 @@ const sendFriendRequest = async (req, res) => {
     if (!recipient) {
       return res.status(404).json({
         error: "Recipient not found or unavailable",
+      });
+    }
+
+    const blocked = await Block.exists({
+      $or: [
+        { blocker: userId, blocked: recipientId },
+        { blocker: recipientId, blocked: userId },
+      ],
+    });
+
+    if (blocked) {
+      return res.status(403).json({
+        error: "Unable to send friend request to this user",
       });
     }
 
@@ -100,6 +113,30 @@ const acceptFriendRequest = async (req, res) => {
   }
 
   try {
+    const pendingRequest = await Friendship.findOne({
+      _id: requestId,
+      recipient: userId,
+      status: FRIENDSHIP_STATUS.PENDING,
+    });
+
+    if (!pendingRequest) {
+      return res.status(404).json({
+        error: "Pending friend request not found",
+      });
+    }
+
+    const blocked = await Block.exists({
+      $or: [
+        { blocker: userId, blocked: pendingRequest.requester },
+        { blocker: pendingRequest.requester, blocked: userId },
+      ],
+    });
+
+    if (blocked) {
+      return res.status(403).json({
+        error: "Unable to accept friend request",
+      });
+    }
     const friendship = await Friendship.findOneAndUpdate(
       {
         _id: requestId,
