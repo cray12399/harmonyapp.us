@@ -327,6 +327,131 @@ const sendMessage = async (req, res) => {
   }
 };
 
+const addGroupMembers = async (req, res) => {
+  const { id } = req.params;
+  const { memberIds } = req.body ?? {};
+
+  if (!mongoose.isValidObjectId(id)) {
+    return res.status(400).json({
+      error: "Invalid group ID",
+    });
+  }
+
+  if (
+    !Array.isArray(memberIds) ||
+    memberIds.length < 1 ||
+    memberIds.length > 9 ||
+    memberIds.some(
+      (id) => typeof id !== "string" ||
+        !mongoose.isValidObjectId(id)
+    )
+  ) {
+    return res.status(400).json({
+      error: "Provide 1-9 valid member IDs",
+    });
+  }
+
+  const newIds = memberIds.map((id) => id.toLowerCase());
+
+  if (new Set(newIds).size !== newIds.length) {
+    return res.status(400).json({
+      error: "Duplicate member IDs are not allowed",
+    });
+  }
+
+  try {
+    const group = await Conversation.findOne({
+      _id: id,
+      type: 1,
+      members: req.user._id,
+    });
+
+    if (!group) {
+      return res.status(404).json({
+        error: "Group not found",
+      });
+    }
+
+    const existingIds = group.members.map(String);
+
+    if (newIds.some((id) => existingIds.includes(id))) {
+      return res.status(409).json({
+        error: "User is already a group member",
+      });
+    }
+
+    if (group.members.length + newIds.length > 10) {
+      return res.status(400).json({
+        error: "Groups cannot exceed 10 members",
+      });
+    }
+
+    const eligibleCount = await User.countDocuments({
+      _id: { $in: newIds },
+      status: { $in: [1, 2] },
+      isVerified: true,
+    });
+
+    if (eligibleCount !== newIds.length) {
+      return res.status(400).json({
+        error: "Every invited member must be active and verified",
+      });
+    }
+
+    const blocked = await Block.exists({
+      $or: [
+        { blocker: req.user._id, blocked: { $in: newIds } },
+        { blocker: { $in: newIds }, blocked: req.user._id },
+      ],
+    });
+
+    if (blocked) {
+      return res.status(403).json({
+        error: "Unable to add selected users",
+      });
+    }
+
+    const conversation = await Conversation.findOneAndUpdate(
+      {
+        _id: id,
+        type: 1,
+        members: {
+          $all: [req.user._id],
+          $nin: newIds,
+        },
+        $expr: {
+          $lte: [
+            { $size: "$members" },
+            10 - newIds.length,
+          ],
+        },
+      },
+      {
+        $addToSet: {
+          members: { $each: newIds },
+        },
+      },
+      { new: true }
+    )
+      .select(CONVERSATION_FIELDS)
+      .populate("members", "_id username nickname")
+      .lean();
+
+    if (!conversation) {
+      return res.status(409).json({
+        error: "Group membership changed. Please try again",
+      });
+    }
+
+    return res.status(200).json({ conversation });
+  } catch (error) {
+    console.error("Could not add group members:", error);
+    return res.status(500).json({
+      error: "Server error",
+    });
+  }
+};
+
 const deleteGroup = async (req, res) => {
   const { id } = req.params;
   if (!mongoose.isValidObjectId(id)) {
@@ -482,6 +607,7 @@ module.exports = {
   createConversation,
   listMessages,
   sendMessage,
+  addGroupMembers,
   deleteGroup,
   leaveGroup,
   reportMessage,
