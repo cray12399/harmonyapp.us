@@ -1,6 +1,7 @@
 const mongoose = require("mongoose");
 const User = require("../models/User");
 const Conversation = require("../models/Conversation");
+const Block = require("../models/Block");
 
 const createDM = async (req, res) => {
   const userId = req.user?.userId;
@@ -43,6 +44,18 @@ const createDM = async (req, res) => {
       });
     }
 
+    const blocked = await Block.exists({
+      $or: [
+        { blocker: userId, blocked: recipientId },
+        { blocker: recipientId, blocked: userId },
+      ],
+    });
+
+    if (blocked) {
+      return res.status(403).json({
+        error: "Unable to start a conversation with this user",
+      });
+    }
     let conversation = await Conversation.findOne({
       type: 0,
       $or: [

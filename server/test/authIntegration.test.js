@@ -6,6 +6,7 @@ const mongoose = require("mongoose");
 const User = require("../models/User");
 const Conversation = require("../models/Conversation");
 const Message = require("../models/Message");
+const Block = require("../models/Block");
 const RevokedToken = require("../models/RevokedToken");
 const app = require("../server");
 
@@ -77,6 +78,7 @@ let canAccessConversation = true;
 let lastMessage;
 
 before(async () => {
+  replace(Block, "exists", async () => null);
   replace(RevokedToken, "findOne", async () => null);
   replace(User, "findById", (id) =>
     query(users.get(String(id)) ?? null, ["select"])
@@ -157,6 +159,18 @@ before(async () => {
   );
   replace(Conversation, "exists", async () =>
     canAccessConversation ? { _id: conversationId } : null
+  );
+  replace(Conversation, "findOne", () =>
+    query(
+      canAccessConversation
+        ? {
+            _id: conversationId,
+            type: 1,
+            members: [adminId, memberId],
+          }
+        : null,
+      ["select"]
+    )
   );
   replace(Conversation, "updateOne", async () => ({ modifiedCount: 1 }));
   replace(Message, "find", () => query([], ["select", "sort", "populate"]));

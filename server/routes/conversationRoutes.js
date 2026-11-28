@@ -6,6 +6,7 @@ const {
   createConversation,
   listMessages,
   sendMessage,
+  addGroupMembers,
   deleteGroup,
   leaveGroup,
   reportMessage,
@@ -29,6 +30,7 @@ const createConversationRouter = ({ requireAuth }) => {
   router.post("/dm", createDM);
   router.delete("/:id", deleteGroup);
   router.post("/:id/leave", leaveGroup);
+  router.post("/:id/members", addGroupMembers);
   router.get("/:id/messages", listMessages);
   router.post("/:id/messages", sendMessage);
   router.post("/:id/messages/:messageId/reports", reportMessage);

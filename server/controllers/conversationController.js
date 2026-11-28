@@ -3,6 +3,7 @@ const User = require("../models/User");
 const Conversation = require("../models/Conversation");
 const Message = require("../models/Message");
 const MessageReport = require("../models/MessageReport");
+const Block = require("../models/Block");
 const { REMOVED_MESSAGE_TEXT } = require("../constants/message");
 
 const CONVERSATION_FIELDS =
@@ -129,6 +130,24 @@ const createConversation = async (req, res) => {
     }
 
     // Reopening a DM returns the existing conversation and its history.
+    const blocked = await Block.exists({
+      $or: [
+        {
+          blocker: req.user._id,
+          blocked: { $in: otherIds },
+        },
+        {
+          blocker: { $in: otherIds },
+          blocked: req.user._id,
+        },
+      ],
+    });
+
+    if (blocked) {
+      return res.status(403).json({
+        error: "Unable to create conversation with selected users",
+      });
+    }
     if (type === 0) {
       const existing = await Conversation.findOne({
         type: 0,
@@ -245,13 +264,37 @@ const sendMessage = async (req, res) => {
 
   try {
     // Checking the conversation ID alone would let outsiders send messages.
-    const membership = await Conversation.exists({
+    const conversation = await Conversation.findOne({
       _id: id,
       members: req.user._id,
-    });
+    }).select("type members");
 
-    if (!membership) {
-      return res.status(404).json({ error: "Conversation not found" });
+    if (!conversation) {
+      return res.status(404).json({
+        error: "Conversation not found",
+      });
+    }
+
+    // Prevent messages in blocked direct conversations.
+    if (conversation.type === 0) {
+      const recipientId = conversation.members.find(
+        (memberId) => String(memberId) !== String(req.user._id)
+      );
+
+      if (recipientId) {
+        const blocked = await Block.exists({
+          $or: [
+            { blocker: req.user._id, blocked: recipientId },
+            { blocker: recipientId, blocked: req.user._id },
+          ],
+        });
+
+        if (blocked) {
+          return res.status(403).json({
+            error: "Unable to send message in this conversation",
+          });
+        }
+      }
     }
 
     const message = await Message.create({
@@ -259,7 +302,6 @@ const sendMessage = async (req, res) => {
       sender: req.user._id,
       content: content.trim(),
     });
-
     // Keep recently active conversations at the top of the list.
     // The message is already saved, so a failure here is logged while the
     // request still succeeds; that avoids prompting a duplicate resend.
@@ -282,6 +324,131 @@ const sendMessage = async (req, res) => {
   } catch (error) {
     console.error("Could not send message:", error);
     return res.status(500).json({ error: "Server error" });
+  }
+};
+
+const addGroupMembers = async (req, res) => {
+  const { id } = req.params;
+  const { memberIds } = req.body ?? {};
+
+  if (!mongoose.isValidObjectId(id)) {
+    return res.status(400).json({
+      error: "Invalid group ID",
+    });
+  }
+
+  if (
+    !Array.isArray(memberIds) ||
+    memberIds.length < 1 ||
+    memberIds.length > 9 ||
+    memberIds.some(
+      (id) => typeof id !== "string" ||
+        !mongoose.isValidObjectId(id)
+    )
+  ) {
+    return res.status(400).json({
+      error: "Provide 1-9 valid member IDs",
+    });
+  }
+
+  const newIds = memberIds.map((id) => id.toLowerCase());
+
+  if (new Set(newIds).size !== newIds.length) {
+    return res.status(400).json({
+      error: "Duplicate member IDs are not allowed",
+    });
+  }
+
+  try {
+    const group = await Conversation.findOne({
+      _id: id,
+      type: 1,
+      members: req.user._id,
+    });
+
+    if (!group) {
+      return res.status(404).json({
+        error: "Group not found",
+      });
+    }
+
+    const existingIds = group.members.map(String);
+
+    if (newIds.some((id) => existingIds.includes(id))) {
+      return res.status(409).json({
+        error: "User is already a group member",
+      });
+    }
+
+    if (group.members.length + newIds.length > 10) {
+      return res.status(400).json({
+        error: "Groups cannot exceed 10 members",
+      });
+    }
+
+    const eligibleCount = await User.countDocuments({
+      _id: { $in: newIds },
+      status: { $in: [1, 2] },
+      isVerified: true,
+    });
+
+    if (eligibleCount !== newIds.length) {
+      return res.status(400).json({
+        error: "Every invited member must be active and verified",
+      });
+    }
+
+    const blocked = await Block.exists({
+      $or: [
+        { blocker: req.user._id, blocked: { $in: newIds } },
+        { blocker: { $in: newIds }, blocked: req.user._id },
+      ],
+    });
+
+    if (blocked) {
+      return res.status(403).json({
+        error: "Unable to add selected users",
+      });
+    }
+
+    const conversation = await Conversation.findOneAndUpdate(
+      {
+        _id: id,
+        type: 1,
+        members: {
+          $all: [req.user._id],
+          $nin: newIds,
+        },
+        $expr: {
+          $lte: [
+            { $size: "$members" },
+            10 - newIds.length,
+          ],
+        },
+      },
+      {
+        $addToSet: {
+          members: { $each: newIds },
+        },
+      },
+      { new: true }
+    )
+      .select(CONVERSATION_FIELDS)
+      .populate("members", "_id username nickname")
+      .lean();
+
+    if (!conversation) {
+      return res.status(409).json({
+        error: "Group membership changed. Please try again",
+      });
+    }
+
+    return res.status(200).json({ conversation });
+  } catch (error) {
+    console.error("Could not add group members:", error);
+    return res.status(500).json({
+      error: "Server error",
+    });
   }
 };
 
@@ -440,6 +607,7 @@ module.exports = {
   createConversation,
   listMessages,
   sendMessage,
+  addGroupMembers,
   deleteGroup,
   leaveGroup,
   reportMessage,

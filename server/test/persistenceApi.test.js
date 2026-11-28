@@ -6,6 +6,7 @@ const User = require("../models/User");
 const Conversation = require("../models/Conversation");
 const Message = require("../models/Message");
 const MessageReport = require("../models/MessageReport");
+const Block = require("../models/Block");
 const RevokedToken = require("../models/RevokedToken");
 const { REMOVED_MESSAGE_TEXT } = require("../constants/message");
 const app = require("../server");
@@ -39,6 +40,7 @@ let report = null;
 let membership = true;
 
 before(async () => {
+  replace(Block, "exists", async () => null);
   replace(RevokedToken, "findOne", async () => null);
   replace(User, "findById", (id) => query(() =>
     String(id) === String(adminId)
@@ -51,7 +53,25 @@ before(async () => {
   replace(User, "countDocuments", async (filter) => filter._id.$in.length);
 
   replace(Conversation, "find", () => query(() => conversation ? [conversation] : []));
-  replace(Conversation, "findOne", () => query(() => conversation));
+  replace(Conversation, "findOne", (filter) => {
+    const result = filter._id
+      ? membership && conversation
+        ? {
+            ...conversation,
+            members: conversation.members.map(
+              (member) => member._id ?? member
+            ),
+          }
+        : null
+      : conversation;
+
+    return {
+      ...query(() => result),
+      then(resolve, reject) {
+        return Promise.resolve(result).then(resolve, reject);
+      },
+    };
+  });
   replace(Conversation, "create", async (data) => {
     conversation = {
       _id: conversationId,
