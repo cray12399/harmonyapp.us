@@ -2,6 +2,13 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import AdminPanel from './AdminPanel';
 import { api } from './api';
+import {
+  deleteUserPasskey,
+  isPasskeySupportedOnBrowser,
+  listUserPasskeys,
+  registerPasskeyWithFingerprint,
+} from './passkeys';
+import type { StoredPasskey } from './passkeys';
 
 // TypeScript Interfaces for strict type safety
 interface Message {
@@ -96,6 +103,21 @@ export default function Dashboard() {
 
   // Settings Field Privacy Toggles
   const [showEmail, setShowEmail] = useState(false);
+
+  // Passkeys State
+  const [passkeys, setPasskeys] = useState<StoredPasskey[]>([]);
+  const [passkeyPassword, setPasskeyPassword] = useState('');
+  const [passkeyStatus, setPasskeyStatus] = useState('');
+  const [passkeyBusy, setPasskeyBusy] = useState(false);
+
+  useEffect(() => {
+    if (showSettingsModal) {
+      setPasskeyStatus('');
+      listUserPasskeys()
+        .then(setPasskeys)
+        .catch(() => {});
+    }
+  }, [showSettingsModal]);
 
   // Search & Inputs
   const [searchQuery, setSearchQuery] = useState('');
@@ -700,6 +722,45 @@ export default function Dashboard() {
       setPasswordMessage(`Error: ${error instanceof Error ? error.message : 'Could not change password.'}`);
     } finally {
       setPasswordChanging(false);
+    }
+  };
+
+  const handleRegisterPasskey = async () => {
+    if (!passkeyPassword) {
+      setPasskeyStatus('Error: Enter your current password first.');
+      return;
+    }
+
+    setPasskeyBusy(true);
+    setPasskeyStatus('');
+    try {
+      await registerPasskeyWithFingerprint(passkeyPassword);
+      setPasskeyPassword('');
+      setPasskeyStatus('Fingerprint / passkey registered!');
+      setPasskeys(await listUserPasskeys());
+    } catch (err: any) {
+      setPasskeyStatus(`Error: ${err?.message || 'Could not register passkey.'}`);
+    } finally {
+      setPasskeyBusy(false);
+    }
+  };
+
+  const handleDeletePasskey = async (credentialId: string) => {
+    if (!passkeyPassword) {
+      setPasskeyStatus('Error: Enter your current password above to remove a passkey.');
+      return;
+    }
+
+    setPasskeyBusy(true);
+    setPasskeyStatus('');
+    try {
+      await deleteUserPasskey(credentialId, passkeyPassword);
+      setPasskeyStatus('Passkey removed.');
+      setPasskeys(await listUserPasskeys());
+    } catch (err: any) {
+      setPasskeyStatus(`Error: ${err?.message || 'Could not remove passkey.'}`);
+    } finally {
+      setPasskeyBusy(false);
     }
   };
 
@@ -1630,7 +1691,7 @@ export default function Dashboard() {
       {/* User Settings Modal */}
       {showSettingsModal && (
         <div style={{ position: 'fixed', top: 0, left: 0, width: '100vw', height: '100vh', backgroundColor: 'rgba(0,0,0,0.7)', display: 'flex', justifyContent: 'center', alignItems: 'center', zIndex: 100 }}>
-          <div style={{ backgroundColor: '#313338', padding: '32px', borderRadius: '8px', width: '480px', boxShadow: '0 12px 32px rgba(0,0,0,0.6)' }}>
+          <div style={{ backgroundColor: '#313338', padding: '32px', borderRadius: '8px', width: '480px', maxHeight: '90vh', overflowY: 'auto', boxShadow: '0 12px 32px rgba(0,0,0,0.6)' }}>
             <h3 style={{ color: '#f2f3f5', marginBottom: '16px' }}>User Settings</h3>
 
             <div style={{ marginBottom: '16px' }}>
@@ -1739,6 +1800,56 @@ export default function Dashboard() {
               >
                 Change Password
               </button>
+            </div>
+
+            {/* Fingerprint & Passkeys Section */}
+            <div style={{ marginBottom: '20px', borderTop: '1px solid #3f4147', paddingTop: '16px' }}>
+              <div style={{ fontSize: '14px', color: '#f2f3f5', fontWeight: '500', marginBottom: '4px' }}>
+                Fingerprint & Passkeys
+              </div>
+              <div style={{ fontSize: '12px', color: '#949ba4', marginBottom: '10px' }}>
+                Enter your current password to register or remove a device passkey.
+              </div>
+              <div style={{ display: 'flex', gap: '8px', marginBottom: '10px' }}>
+                <input
+                  type="password"
+                  value={passkeyPassword}
+                  onChange={(e) => setPasskeyPassword(e.target.value)}
+                  placeholder="Current password"
+                  style={{ flex: 1, padding: '8px 10px', backgroundColor: '#1e1f22', border: '1px solid #111214', borderRadius: '4px', color: '#fff', outline: 'none' }}
+                />
+                <button
+                  type="button"
+                  disabled={passkeyBusy || !isPasskeySupportedOnBrowser()}
+                  onClick={() => void handleRegisterPasskey()}
+                  style={{ backgroundColor: '#23a55a', color: '#fff', border: 'none', padding: '8px 12px', borderRadius: '4px', fontWeight: 'bold', fontSize: '12px', cursor: passkeyBusy ? 'wait' : 'pointer' }}
+                >
+                  {passkeyBusy ? 'Working...' : 'Register'}
+                </button>
+              </div>
+              {!isPasskeySupportedOnBrowser() && (
+                <div style={{ color: '#949ba4', fontSize: '12px', marginBottom: '8px' }}>
+                  This browser does not support WebAuthn passkeys.
+                </div>
+              )}
+              {passkeyStatus && (
+                <div style={{ color: passkeyStatus.startsWith('Error:') ? '#f23f43' : '#23a55a', fontSize: '12px', marginBottom: '8px' }}>
+                  {passkeyStatus}
+                </div>
+              )}
+              {passkeys.map((pk) => (
+                <div key={pk.credentialId} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', backgroundColor: '#1e1f22', padding: '8px 10px', borderRadius: '4px', marginBottom: '6px', fontSize: '12px' }}>
+                  <span style={{ color: '#dbdee1' }}>Passkey ({pk.credentialId.slice(0, 14)}…)</span>
+                  <button
+                    type="button"
+                    disabled={passkeyBusy}
+                    onClick={() => void handleDeletePasskey(pk.credentialId)}
+                    style={{ backgroundColor: 'transparent', color: '#f23f43', border: '1px solid #f23f43', borderRadius: '4px', padding: '4px 8px', cursor: 'pointer' }}
+                  >
+                    Remove
+                  </button>
+                </div>
+              ))}
             </div>
 
             <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '20px' }}>
