@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { isPasskeySupportedOnBrowser, loginWithPasskey } from './passkeys';
 
 export default function Login() {
   const [identifier, setIdentifier] = useState('');
@@ -20,6 +21,7 @@ export default function Login() {
   const [verificationCode, setVerificationCode] = useState('');
   const [verifyMessage, setVerifyMessage] = useState('');
   const [verifyLoading, setVerifyLoading] = useState(false);
+  const [passkeyLoading, setPasskeyLoading] = useState(false);
 
   const navigate = useNavigate();
 
@@ -47,6 +49,29 @@ export default function Login() {
       setTimeout(() => navigate('/dashboard'), 800);
     } catch (err: any) {
       setMessage(`Error: ${err.message}`);
+    }
+  };
+
+  const handlePasskeyLogin = async () => {
+    setPasskeyLoading(true);
+    setMessage('Waiting for fingerprint / passkey prompt...');
+
+    try {
+      const data = await loginWithPasskey();
+      localStorage.setItem('user', JSON.stringify(data.user));
+      if (data.token) {
+        localStorage.setItem('token', data.token);
+      }
+      setMessage('Success! Welcome to Harmony.');
+      setTimeout(() => navigate('/dashboard'), 800);
+    } catch (err: any) {
+      if (err?.name === 'NotAllowedError') {
+        setMessage('Error: Fingerprint/passkey prompt was canceled or timed out.');
+      } else {
+        setMessage(`Error: ${err?.message || 'Passkey sign-in failed.'}`);
+      }
+    } finally {
+      setPasskeyLoading(false);
     }
   };
 
@@ -196,6 +221,28 @@ export default function Login() {
           <button type="submit" style={{ width: '100%', padding: '12px', backgroundColor: '#5865F2', color: 'white', border: 'none', borderRadius: '3px', fontSize: '16px', fontWeight: '500', cursor: 'pointer' }}>
             Log In
           </button>
+
+          {isPasskeySupportedOnBrowser() && (
+            <button
+              type="button"
+              onClick={() => void handlePasskeyLogin()}
+              disabled={passkeyLoading}
+              style={{
+                width: '100%',
+                padding: '11px',
+                marginTop: '10px',
+                backgroundColor: '#2b2d31',
+                color: '#f2f3f5',
+                border: '1px solid #4e5058',
+                borderRadius: '3px',
+                fontSize: '15px',
+                fontWeight: '500',
+                cursor: passkeyLoading ? 'wait' : 'pointer',
+              }}
+            >
+              {passkeyLoading ? 'Scanning...' : 'Sign in with Fingerprint / Passkey'}
+            </button>
+          )}
         </form>
 
         {message && (

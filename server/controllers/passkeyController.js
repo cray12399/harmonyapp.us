@@ -10,7 +10,8 @@ const {
 const User = require("../models/User");
 const PasskeyChallenge = require("../models/PasskeyChallenge");
 const {
-  RP_ID,
+  resolveRpId,
+  resolveExpectedOrigin,
   iosReady,
   androidReady,
   anyPlatformReady,
@@ -70,8 +71,8 @@ const requireConfiguredPlatform = (res) => {
   return true;
 };
 
-const publicConfig = (_req, res) => res.status(200).json({
-  rpId: RP_ID,
+const publicConfig = (req, res) => res.status(200).json({
+  rpId: resolveRpId(req),
   iosReady: iosReady(),
   androidReady: androidReady(),
 });
@@ -87,9 +88,10 @@ const registrationOptions = async (req, res) => {
     if (!user || !(await bcrypt.compare(password, user.passwordHash))) {
       return res.status(401).json({ error: "Current password is incorrect" });
     }
+    const rpID = resolveRpId(req);
     const options = await generateRegistrationOptions({
       rpName: "Harmony",
-      rpID: RP_ID,
+      rpID,
       userID: Buffer.from(String(user._id), "hex"),
       userName: user.email,
       userDisplayName: user.nickname || user.username,
@@ -120,6 +122,9 @@ const registrationVerify = async (req, res) => {
     const flow = await consumeChallenge(flowId, "registration", req.user._id);
     if (!flow) return res.status(400).json({ error: "Passkey challenge expired or already used" });
 
+    const rpID = resolveRpId(req);
+    const origins = expectedOrigins(req);
+
     let verification;
     try {
       verification = await verifyRegistrationResponse({
@@ -130,8 +135,8 @@ const registrationVerify = async (req, res) => {
           clientExtensionResults: credential.clientExtensionResults || {},
         },
         expectedChallenge: flow.challenge,
-        expectedOrigin: expectedOrigins(),
-        expectedRPID: RP_ID,
+        expectedOrigin: origins,
+        expectedRPID: rpID,
         requireUserVerification: true,
       });
     } catch {
@@ -174,12 +179,13 @@ const registrationVerify = async (req, res) => {
   }
 };
 
-const authenticationOptions = async (_req, res) => {
+const authenticationOptions = async (req, res) => {
   if (requireConfiguredPlatform(res)) return;
   try {
+    const rpID = resolveRpId(req);
     // No username is needed: the authenticator can offer discoverable passkeys.
     const options = await generateAuthenticationOptions({
-      rpID: RP_ID,
+      rpID,
       userVerification: "required",
     });
     const flowId = await saveChallenge("authentication", options.challenge);
@@ -205,6 +211,10 @@ const authenticationVerify = async (req, res) => {
     if (!user || !passkey || !user.isVerified || ![1, 2].includes(user.status)) {
       return res.status(401).json({ error: "Passkey sign-in failed" });
     }
+
+    const rpID = resolveRpId(req);
+    const origins = expectedOrigins(req);
+
     let verification;
     try {
       verification = await verifyAuthenticationResponse({
@@ -215,8 +225,8 @@ const authenticationVerify = async (req, res) => {
           clientExtensionResults: credential.clientExtensionResults || {},
         },
         expectedChallenge: flow.challenge,
-        expectedOrigin: expectedOrigins(),
-        expectedRPID: RP_ID,
+        expectedOrigin: origins,
+        expectedRPID: rpID,
         credential: {
           id: passkey.credentialId,
           publicKey: new Uint8Array(Buffer.from(passkey.publicKey, "base64url")),
