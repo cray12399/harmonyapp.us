@@ -3,6 +3,15 @@ const mongoose = require("mongoose");
 const User = require("../models/User");
 const Friendship = require("../models/Friendship");
 const Block = require("../models/Block");
+const { emitToUsers } = require("../services/realtimeService");
+
+const notifyFriendUpdate = async (userIds) => {
+  try {
+    await emitToUsers(userIds, "friends:updated", {});
+  } catch (error) {
+    console.error("Real-time friend update failed:", error);
+  }
+};
 
 const FRIENDSHIP_STATUS = {
   PENDING: 0,
@@ -82,6 +91,8 @@ const sendFriendRequest = async (req, res) => {
       status: FRIENDSHIP_STATUS.PENDING,
     });
 
+    await notifyFriendUpdate([userId, recipientId]);
+
     return res.status(201).json({
       message: "Friend request sent",
       friendship,
@@ -157,6 +168,8 @@ const acceptFriendRequest = async (req, res) => {
         error: "Pending friend request not found",
       });
     }
+
+    await notifyFriendUpdate([userId, pendingRequest.requester]);
 
     return res.status(200).json({
       message: "Friend request accepted",
@@ -279,6 +292,11 @@ const removeFriend = async (req, res) => {
           ? "Friend request canceled"
           : "Friend request declined";
     }
+
+    await notifyFriendUpdate([
+      friendship.requester,
+      friendship.recipient,
+    ]);
 
     return res.status(200).json({
       message,

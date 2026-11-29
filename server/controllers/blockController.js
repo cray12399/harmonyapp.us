@@ -3,6 +3,7 @@ const mongoose = require("mongoose");
 const User = require("../models/User");
 const Block = require("../models/Block");
 const Friendship = require("../models/Friendship");
+const { emitToUsers } = require("../services/realtimeService");
 
 // POST /api/users/block
 const blockUser = async (req, res) => {
@@ -63,6 +64,16 @@ const blockUser = async (req, res) => {
         return createdBlock;
       }
     );
+
+    try {
+      await emitToUsers(
+        [userId, targetId],
+        "friends:updated",
+        {}
+      );
+    } catch (error) {
+      console.error("Real-time friend update failed:", error);
+    }
 
     return res.status(201).json({
       message: "User blocked",
