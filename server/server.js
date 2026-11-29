@@ -3,15 +3,42 @@ const path = require("path");
 require("dotenv").config({ path: path.join(__dirname, ".env") });
 
 const express = require("express");
+const http = require("http");
+const { Server } = require("socket.io");
 const cors = require("cors");
 const connectDB = require("./config/db");
 const authRoutes = require("./routes/authRoutes");
 const userRoutes = require("./routes/userRoutes");
 const friendRoutes = require("./routes/friendRoutes");
 const { requireAuth, requireAdmin } = require("./middleware/authMiddleware");
+const socketAuth = require("./middleware/socketAuth");
+const { initializeRealtime } = require("./services/realtimeService");
 const createAdminRouter = require("./routes/adminRoutes");
 const createConversationRouter = require("./routes/conversationRoutes");
 const app = express();
+const server = http.createServer(app);
+const allowedOrigins = [
+  "https://harmonyapp.us",
+  "http://localhost:5173",
+  "http://localhost:3000",
+  "http://localhost:8081",
+];
+
+const io = new Server(server, {
+  cors: {
+    origin: allowedOrigins,
+    methods: ["GET", "POST"],
+  },
+  allowRequest: (req, callback) => {
+    const origin = req.headers.origin;
+
+    callback(
+      null,
+      !origin || allowedOrigins.includes(origin)
+    );
+  },
+});
+io.use(socketAuth);
 
 app.use(cors());
 app.use(express.json());
@@ -32,7 +59,9 @@ const PORT = process.env.PORT || 4000;
 const startServer = async () => {
   await connectDB();
 
-  app.listen(PORT, () => {
+  initializeRealtime(io);
+
+  server.listen(PORT, () => {
     console.log(`Harmony API running on port ${PORT}`);
   });
 };

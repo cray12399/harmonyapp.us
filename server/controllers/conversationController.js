@@ -4,6 +4,7 @@ const Conversation = require("../models/Conversation");
 const Message = require("../models/Message");
 const MessageReport = require("../models/MessageReport");
 const Block = require("../models/Block");
+const { emitToUsers } = require("../services/realtimeService");
 const { REMOVED_MESSAGE_TEXT } = require("../constants/message");
 
 const CONVERSATION_FIELDS =
@@ -314,12 +315,33 @@ const sendMessage = async (req, res) => {
       console.error("Message saved; activity update failed:", activityError);
     }
 
+    const messageData = {
+      ...messageForClient(message),
+      senderUsername: req.user.username,
+      senderNickname: req.user.nickname,
+    };
+
+    try {
+      const currentConversation = await Conversation.findById(id)
+        .select("members")
+        .lean();
+
+      if (currentConversation) {
+        await emitToUsers(
+          currentConversation.members,
+          "message:new",
+          {
+            conversationId: String(id),
+            message: messageData,
+          }
+        );
+      }
+    } catch (realtimeError) {
+      console.error("Real-time delivery failed:", realtimeError);
+    }
+
     return res.status(201).json({
-      message: {
-        ...messageForClient(message),
-        senderUsername: req.user.username,
-        senderNickname: req.user.nickname,
-      },
+      message: messageData,
     });
   } catch (error) {
     console.error("Could not send message:", error);
