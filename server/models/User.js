@@ -1,5 +1,13 @@
 const mongoose = require("mongoose");
 
+const passkeySchema = new mongoose.Schema({
+  credentialId: { type: String, required: true },
+  // Base64URL-encoded COSE public key; the private key never reaches the server.
+  publicKey: { type: String, required: true },
+  counter: { type: Number, default: 0 },
+  createdAt: { type: Date, default: Date.now },
+}, { _id: false });
+
 const userSchema = new mongoose.Schema({
   username: {
     type: String,
@@ -31,6 +39,8 @@ const userSchema = new mongoose.Schema({
     type: String,
     required: true,
   },
+
+  passkeys: { type: [passkeySchema], default: [] },
 
   isVerified: {
     type: Boolean,
@@ -100,5 +110,12 @@ const userSchema = new mongoose.Schema({
     default: Date.now,
   },
 });
+
+// Credential IDs must not belong to two accounts. The controller also checks
+// for duplicates within one user's passkeys array.
+userSchema.index(
+  { "passkeys.credentialId": 1 },
+  { unique: true, partialFilterExpression: { "passkeys.credentialId": { $type: "string" } } }
+);
 
 module.exports = mongoose.model("User", userSchema);

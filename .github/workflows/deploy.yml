@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+  workflow_dispatch:
 
 concurrency:
   group: harmony-droplet-production
@@ -71,4 +72,5 @@ jobs:
              npm ci --legacy-peer-deps --prefix /home/mern/repo/web
              npm run build --prefix /home/mern/repo/web
              test -s /home/mern/repo/web/dist/index.html
+             node /home/mern/repo/server/scripts/writePasskeyAssociations.js /home/mern/repo/web/dist
              echo "Harmony web build is ready"'
