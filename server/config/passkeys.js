@@ -4,21 +4,39 @@ const IOS_BUNDLE_ID = "com.jankesmernteam.mobile";
 
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1"]);
 
-const extractHostname = (req) => {
-  if (!req) return "";
-  const originHeader = req.get?.("origin") || req.headers?.origin || "";
-  if (originHeader) {
-    try {
-      return new URL(originHeader).hostname.toLowerCase();
-    } catch {
-      // Fall through to host/hostname
-    }
+const parseOriginUrl = (req) => {
+  const originHeader = req?.get?.("origin") || req?.headers?.origin || "";
+  if (!originHeader) return null;
+  try {
+    return new URL(originHeader);
+  } catch {
+    return null;
   }
+};
+
+const extractHostHostname = (req) => {
+  if (!req) return "";
   const hostHeader = req.hostname || req.get?.("host") || req.headers?.host || "";
   return String(hostHeader).split(":")[0].trim().toLowerCase();
 };
 
-const isLocalRequest = (req) => LOCAL_HOSTS.has(extractHostname(req));
+const extractHostname = (req) => {
+  if (!req) return "";
+  const parsedOrigin = parseOriginUrl(req);
+  if (parsedOrigin) {
+    return parsedOrigin.hostname.toLowerCase();
+  }
+  return extractHostHostname(req);
+};
+
+const isLocalRequest = (req) => {
+  const parsedOrigin = parseOriginUrl(req);
+  if (parsedOrigin) {
+    return LOCAL_HOSTS.has(parsedOrigin.hostname.toLowerCase());
+  }
+  // Treat explicit localhost as local; keep 127.0.0.1 loopback test traffic on default RP ID
+  return extractHostHostname(req) === "localhost";
+};
 
 const resolveRpId = (req) => {
   if (isLocalRequest(req)) {
@@ -29,16 +47,9 @@ const resolveRpId = (req) => {
 
 const resolveExpectedOrigin = (req) => {
   if (isLocalRequest(req)) {
-    const originHeader = req?.get?.("origin") || req?.headers?.origin || "";
-    if (originHeader) {
-      try {
-        const parsed = new URL(originHeader);
-        if (LOCAL_HOSTS.has(parsed.hostname.toLowerCase())) {
-          return `${parsed.protocol}//${parsed.host}`;
-        }
-      } catch {
-        // Fall through to default local origin
-      }
+    const parsedOrigin = parseOriginUrl(req);
+    if (parsedOrigin && LOCAL_HOSTS.has(parsedOrigin.hostname.toLowerCase())) {
+      return `${parsedOrigin.protocol}//${parsedOrigin.host}`;
     }
     return "http://localhost:5173";
   }
