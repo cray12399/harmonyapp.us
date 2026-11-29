@@ -8,7 +8,9 @@
     "scheme": "mobile",
     "userInterfaceStyle": "automatic",
     "ios": {
-      "icon": "./assets/expo.icon"
+      "icon": "./assets/expo.icon",
+      "bundleIdentifier": "com.jankesmernteam.mobile",
+      "associatedDomains": ["webcredentials:harmonyapp.us"]
     },
     "android": {
       "adaptiveIcon": {
@@ -32,6 +34,14 @@
           "backgroundColor": "#208AEF",
           "image": "./assets/images/splash-icon.png",
           "imageWidth": 76
+        }
+      ],
+      "expo-secure-store",
+      [
+        "expo-build-properties",
+        {
+          "android": { "compileSdkVersion": 35 },
+          "ios": { "deploymentTarget": "16.4" }
         }
       ]
     ],

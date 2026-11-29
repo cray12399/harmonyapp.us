@@ -15,6 +15,8 @@ import {
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { clearSession, getToken } from '../lib/authStorage';
+import { listPasskeys, passkeysAvailable, registerPasskey, removePasskey, type SavedPasskey } from '../lib/passkeys';
 
 interface Message {
   id: string;
@@ -99,7 +101,7 @@ async function apiRequest<T>(
   path: string,
   options: { method?: string; body?: unknown } = {},
 ): Promise<T> {
-  const token = await AsyncStorage.getItem('token');
+  const token = await getToken();
   const response = await fetch(`${API_BASE_URL}${path}`, {
     method: options.method ?? 'GET',
     headers: {
@@ -160,6 +162,13 @@ export default function DashboardScreen() {
   const [groupActionLoading, setGroupActionLoading] = useState(false);
   const [groupActionError, setGroupActionError] = useState('');
   const [showSettingsModal, setShowSettingsModal] = useState(false);
+  const [passkeyReady, setPasskeyReady] = useState(false);
+  const [savedPasskeys, setSavedPasskeys] = useState<SavedPasskey[]>([]);
+  const [showPasskeyPasswordModal, setShowPasskeyPasswordModal] = useState(false);
+  const [passkeyPassword, setPasskeyPassword] = useState('');
+  const [passkeyToRemove, setPasskeyToRemove] = useState<string | null>(null);
+  const [passkeyBusy, setPasskeyBusy] = useState(false);
+  const [passkeyMessage, setPasskeyMessage] = useState('');
   
   const [showChangePasswordModal, setShowChangePasswordModal] = useState(false);
   const [currentPasswordInput, setCurrentPasswordInput] = useState('');
@@ -281,8 +290,7 @@ export default function DashboardScreen() {
 
   const handleRequestError = (error: unknown, fallback: string) => {
     if (error instanceof MobileApiError && error.status === 401) {
-      void AsyncStorage.removeItem('token');
-      void AsyncStorage.removeItem('user');
+      void clearSession();
       router.replace('/');
       return error.message || 'Please sign in again.';
     }
@@ -396,7 +404,7 @@ export default function DashboardScreen() {
   useEffect(() => {
     let active = true;
     const load = async () => {
-      const token = await AsyncStorage.getItem('token');
+      const token = await getToken();
       if (!token) {
         router.replace('/');
         return;
@@ -415,14 +423,48 @@ export default function DashboardScreen() {
     };
   }, []);
 
+  useEffect(() => {
+    if (!showSettingsModal) return;
+    void passkeysAvailable().then(async (available) => {
+      setPasskeyReady(available);
+      if (available) setSavedPasskeys(await listPasskeys());
+    }).catch(() => setPasskeyReady(false));
+  }, [showSettingsModal]);
+
+  const handlePasskeyAction = async () => {
+    if (!passkeyPassword) {
+      setPasskeyMessage('Enter your current password.');
+      return;
+    }
+    setPasskeyBusy(true);
+    setPasskeyMessage('');
+    try {
+      if (passkeyToRemove) {
+        await removePasskey(passkeyToRemove, passkeyPassword);
+        setPasskeyMessage('Passkey removed.');
+      } else {
+        await registerPasskey(passkeyPassword);
+        setPasskeyMessage('Passkey added. You can now sign in with it.');
+      }
+      setSavedPasskeys(await listPasskeys());
+      setShowPasskeyPasswordModal(false);
+      setShowSettingsModal(true);
+      setPasskeyPassword('');
+      setPasskeyToRemove(null);
+    } catch (error) {
+      setPasskeyMessage(error instanceof Error ? error.message : 'Could not update passkeys.');
+    } finally {
+      setPasskeyBusy(false);
+    }
+  };
+
   const handleLogout = async () => {
     try {
       await apiRequest('/auth/logout', { method: 'POST' });
     } catch (error) {
       setDashboardMessage(handleRequestError(error, 'Could not sign out from the server.'));
     } finally {
-      await AsyncStorage.removeItem('token');
-      await AsyncStorage.removeItem('user');
+      await clearSession();
       setShowSettingsModal(false);
       router.replace('/');
     }
@@ -1876,12 +1918,35 @@ export default function DashboardScreen() {
       </View>
       )}
 
+      <Modal visible={showPasskeyPasswordModal} transparent animationType="slide">
+        <View style={styles.modalOverlay}>
+          <View style={styles.settingsModalBox}>
+            <Text style={styles.settingsModalHeader}>{passkeyToRemove ? 'Remove passkey' : 'Add passkey'}</Text>
+            <Text style={styles.settingsFieldLabel}>CURRENT PASSWORD</Text>
+            <TextInput
+              style={styles.modalInput}
+              secureTextEntry
+              value={passkeyPassword}
+              onChangeText={setPasskeyPassword}
+              autoCapitalize="none"
+            />
+            {passkeyMessage ? <Text style={{ color: '#f23f43', marginTop: 8 }}>{passkeyMessage}</Text> : null}
+            <TouchableOpacity onPress={() => void handlePasskeyAction()} style={[styles.modalConfirm, { marginTop: 12 }]} disabled={passkeyBusy}>
+              <Text style={styles.modalConfirmText}>{passkeyBusy ? 'Please wait…' : 'Continue'}</Text>
+            </TouchableOpacity>
+            <TouchableOpacity onPress={() => { setShowPasskeyPasswordModal(false); setShowSettingsModal(true); setPasskeyPassword(''); }} style={{ marginTop: 12, alignItems: 'center' }}>
+              <Text style={{ color: '#fff' }}>Cancel</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
       {/* ===================================================================== */}
       {/* 1. USER SETTINGS MODAL                                                */}
       {/* ===================================================================== */}
       <Modal visible={showSettingsModal} transparent animationType="slide">
         <View style={styles.modalOverlay}>
-          <View style={styles.settingsModalBox}>
+          <ScrollView style={{ width: '100%', maxWidth: 420, maxHeight: '90%' }} contentContainerStyle={styles.settingsModalBox}>
             <Text style={styles.settingsModalHeader}>User Settings</Text>
 
             <Text style={styles.settingsFieldLabel}>DISPLAY NAME</Text>
@@ -1951,6 +2016,27 @@ export default function DashboardScreen() {
               </TouchableOpacity>
             </View>
 
+            {passkeyReady ? (
+              <View style={{ marginTop: 12 }}>
+                <Text style={styles.settingsFieldLabel}>PASSKEYS</Text>
+                <TouchableOpacity
+                  onPress={() => { setPasskeyMessage(''); setPasskeyToRemove(null); setPasskeyPassword(''); setShowSettingsModal(false); setShowPasskeyPasswordModal(true); }}
+                  style={styles.changePasswordBtn}
+                >
+                  <Text style={{ color: '#fff', fontSize: 12, fontWeight: 'bold' }}>Add passkey</Text>
+                </TouchableOpacity>
+                {savedPasskeys.map((passkey) => (
+                  <View key={passkey.credentialId} style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 8 }}>
+                    <Text style={{ color: '#ddd', fontSize: 12 }}>Added {new Date(passkey.createdAt).toLocaleDateString()}</Text>
+                    <TouchableOpacity onPress={() => { setPasskeyMessage(''); setPasskeyToRemove(passkey.credentialId); setPasskeyPassword(''); setShowSettingsModal(false); setShowPasskeyPasswordModal(true); }}>
+                      <Text style={{ color: '#f23f43', fontSize: 12 }}>Remove</Text>
+                    </TouchableOpacity>
+                  </View>
+                ))}
+                {passkeyMessage ? <Text style={{ color: '#ddd', fontSize: 12, marginTop: 6 }}>{passkeyMessage}</Text> : null}
+              </View>
+            ) : null}
+
             <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 14, alignItems: 'center' }}>
               <TouchableOpacity onPress={handleLogout} style={styles.settingsLogoutBtn}>
                 <Text style={{ color: '#fff', fontWeight: 'bold', fontSize: 13 }}>Log Out</Text>
@@ -1959,7 +2045,7 @@ export default function DashboardScreen() {
                 <Text style={{ color: '#fff', fontWeight: 'bold', fontSize: 14 }}>Close</Text>
               </TouchableOpacity>
             </View>
-          </View>
+          </ScrollView>
         </View>
       </Modal>
 

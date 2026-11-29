@@ -1,8 +1,9 @@
 // app/index.tsx
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { StyleSheet, View, Text, TextInput, TouchableOpacity, Modal } from 'react-native';
 import { useRouter } from 'expo-router';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import { saveSession } from '../lib/authStorage';
+import { passkeysAvailable, signInWithPasskey } from '../lib/passkeys';
 
 const API_BASE_URL = 'https://harmonyapp.us/api';
 
@@ -11,6 +12,8 @@ export default function LoginScreen() {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [message, setMessage] = useState('');
+  const [passkeyReady, setPasskeyReady] = useState(false);
+  const [passkeyBusy, setPasskeyBusy] = useState(false);
   
   const [showForgotModal, setShowForgotModal] = useState(false);
   const [forgotEmail, setForgotEmail] = useState('');
@@ -28,6 +31,24 @@ export default function LoginScreen() {
 
   const router = useRouter();
 
+  useEffect(() => {
+    void passkeysAvailable().then(setPasskeyReady).catch(() => setPasskeyReady(false));
+  }, []);
+
+  const handlePasskeyLogin = async () => {
+    setPasskeyBusy(true);
+    setMessage('Signing in with passkey...');
+    try {
+      const session = await signInWithPasskey();
+      await saveSession(session.token, session.user);
+      router.replace('/dashboard');
+    } catch (error) {
+      setMessage(`Error: ${error instanceof Error ? error.message : 'Passkey sign-in failed'}`);
+    } finally {
+      setPasskeyBusy(false);
+    }
+  };
+
   const handleLogin = async () => {
     setMessage('Logging in...');
     try {
@@ -40,10 +61,8 @@ export default function LoginScreen() {
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || 'Login failed');
 
-      await AsyncStorage.setItem('user', JSON.stringify(data.user));
-      if (data.token) {
-        await AsyncStorage.setItem('token', data.token);
-      }
+      if (!data.token) throw new Error('The server did not return a login token');
+      await saveSession(data.token, data.user);
 
       setMessage('Success! Welcome to Harmony.');
       setTimeout(() => router.replace('/dashboard'), 800);
@@ -181,6 +200,11 @@ export default function LoginScreen() {
         <TouchableOpacity style={styles.button} onPress={handleLogin}>
           <Text style={styles.buttonText}>Log In</Text>
         </TouchableOpacity>
+        {passkeyReady ? (
+          <TouchableOpacity style={[styles.button, { marginTop: 10, backgroundColor: '#5865f2' }]} onPress={() => void handlePasskeyLogin()} disabled={passkeyBusy}>
+            <Text style={styles.buttonText}>{passkeyBusy ? 'Signing in…' : 'Sign in with passkey'}</Text>
+          </TouchableOpacity>
+        ) : null}
 
         {message ? <Text style={[styles.message, message.includes('Error') ? styles.errorText : styles.successText]}>{message}</Text> : null}
 

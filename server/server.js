@@ -8,6 +8,7 @@ const { Server } = require("socket.io");
 const cors = require("cors");
 const connectDB = require("./config/db");
 const authRoutes = require("./routes/authRoutes");
+const passkeyRoutes = require("./routes/passkeyRoutes");
 const userRoutes = require("./routes/userRoutes");
 const friendRoutes = require("./routes/friendRoutes");
 const { requireAuth, requireAdmin } = require("./middleware/authMiddleware");
@@ -16,6 +17,7 @@ const { initializeRealtime } = require("./services/realtimeService");
 const createAdminRouter = require("./routes/adminRoutes");
 const createConversationRouter = require("./routes/conversationRoutes");
 const app = express();
+app.set("trust proxy", "loopback");
 const server = http.createServer(app);
 const allowedOrigins = [
   "https://harmonyapp.us",
@@ -43,6 +45,7 @@ io.use(socketAuth);
 app.use(cors());
 app.use(express.json());
 app.use("/api/auth", authRoutes);
+app.use("/api/auth/passkeys", passkeyRoutes);
 app.use("/api/users", userRoutes);
 app.use("/api/friends", friendRoutes);
 app.use("/api/admin", createAdminRouter({ requireAuth, requireAdmin }));
