@@ -1,4 +1,3 @@
-// app/dashboard.tsx
 import React, { useState, useEffect } from 'react';
 import {
   StyleSheet,
@@ -15,6 +14,7 @@ import {
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { apiRequest, MobileApiError } from '../lib/api';
 import { clearSession, getToken } from '../lib/authStorage';
 import { listPasskeys, passkeysAvailable, registerPasskey, removePasskey, type SavedPasskey } from '../lib/passkeys';
 
@@ -86,46 +86,12 @@ interface EligibleUser {
   username: string;
 }
 
-const API_BASE_URL = 'https://harmonyapp.us/api';
-
-class MobileApiError extends Error {
-  status: number;
-
-  constructor(message: string, status: number) {
-    super(message);
-    this.status = status;
-  }
-}
-
-async function apiRequest<T>(
-  path: string,
-  options: { method?: string; body?: unknown } = {},
-): Promise<T> {
-  const token = await getToken();
-  const response = await fetch(`${API_BASE_URL}${path}`, {
-    method: options.method ?? 'GET',
-    headers: {
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...(options.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
-    },
-    ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
-  });
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    throw new MobileApiError(
-      typeof data.error === 'string' ? data.error : 'Request failed',
-      response.status,
-    );
-  }
-  return data as T;
-}
-
 const formatTimestamp = (value?: string) =>
   value ? new Date(value).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
 
 export default function DashboardScreen() {
   const router = useRouter();
-  
+
   const [currentUser, setCurrentUser] = useState<any>(null);
 
   const [selectedRailId, setSelectedRailId] = useState<string>('dm');
@@ -169,7 +135,7 @@ export default function DashboardScreen() {
   const [passkeyToRemove, setPasskeyToRemove] = useState<string | null>(null);
   const [passkeyBusy, setPasskeyBusy] = useState(false);
   const [passkeyMessage, setPasskeyMessage] = useState('');
-  
+
   const [showChangePasswordModal, setShowChangePasswordModal] = useState(false);
   const [currentPasswordInput, setCurrentPasswordInput] = useState('');
   const [newPasswordInput, setNewPasswordInput] = useState('');
@@ -448,9 +414,9 @@ export default function DashboardScreen() {
       }
       setSavedPasskeys(await listPasskeys());
       setShowPasskeyPasswordModal(false);
-      setShowSettingsModal(true);
       setPasskeyPassword('');
       setPasskeyToRemove(null);
+      setShowSettingsModal(true);
     } catch (error) {
       setPasskeyMessage(error instanceof Error ? error.message : 'Could not update passkeys.');
     } finally {
@@ -1918,7 +1884,7 @@ export default function DashboardScreen() {
       </View>
       )}
 
-      <Modal visible={showPasskeyPasswordModal} transparent animationType="slide">
+      <Modal visible={showPasskeyPasswordModal} transparent animationType="fade">
         <View style={styles.modalOverlay}>
           <View style={styles.settingsModalBox}>
             <Text style={styles.settingsModalHeader}>{passkeyToRemove ? 'Remove passkey' : 'Add passkey'}</Text>

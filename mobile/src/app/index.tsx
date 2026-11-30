@@ -1,11 +1,9 @@
-// app/index.tsx
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import { StyleSheet, View, Text, TextInput, TouchableOpacity, Modal } from 'react-native';
-import { useRouter } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
+import { apiRequest } from '../lib/api';
 import { saveSession } from '../lib/authStorage';
 import { passkeysAvailable, signInWithPasskey } from '../lib/passkeys';
-
-const API_BASE_URL = 'https://harmonyapp.us/api';
 
 export default function LoginScreen() {
   const [identifier, setIdentifier] = useState('');
@@ -14,7 +12,7 @@ export default function LoginScreen() {
   const [message, setMessage] = useState('');
   const [passkeyReady, setPasskeyReady] = useState(false);
   const [passkeyBusy, setPasskeyBusy] = useState(false);
-  
+
   const [showForgotModal, setShowForgotModal] = useState(false);
   const [forgotEmail, setForgotEmail] = useState('');
   const [resetCode, setResetCode] = useState('');
@@ -31,9 +29,21 @@ export default function LoginScreen() {
 
   const router = useRouter();
 
-  useEffect(() => {
-    void passkeysAvailable().then(setPasskeyReady).catch(() => setPasskeyReady(false));
-  }, []);
+  useFocusEffect(
+    useCallback(() => {
+      let active = true;
+      void passkeysAvailable()
+        .then((ready) => {
+          if (active) setPasskeyReady(ready);
+        })
+        .catch(() => {
+          if (active) setPasskeyReady(false);
+        });
+      return () => {
+        active = false;
+      };
+    }, []),
+  );
 
   const handlePasskeyLogin = async () => {
     setPasskeyBusy(true);
@@ -52,14 +62,11 @@ export default function LoginScreen() {
   const handleLogin = async () => {
     setMessage('Logging in...');
     try {
-      const response = await fetch(`${API_BASE_URL}/auth/login`, {
+      const data = await apiRequest<{ token?: string; user?: unknown }>('/auth/login', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ identifier, password }),
+        body: { identifier, password },
+        authenticated: false,
       });
-
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || 'Login failed');
 
       if (!data.token) throw new Error('The server did not return a login token');
       await saveSession(data.token, data.user);
@@ -79,13 +86,11 @@ export default function LoginScreen() {
     setForgotLoading(true);
     setForgotMessage('Sending reset code...');
     try {
-      const response = await fetch(`${API_BASE_URL}/auth/forgot-password`, {
+      await apiRequest('/auth/forgot-password', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: forgotEmail.trim() }),
+        body: { email: forgotEmail.trim() },
+        authenticated: false,
       });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || 'Could not request a reset code.');
       setForgotMessage('If the account exists, a reset code has been sent.');
       setResetStep(2);
     } catch (error: any) {
@@ -103,13 +108,11 @@ export default function LoginScreen() {
     setForgotLoading(true);
     setForgotMessage('Resetting password...');
     try {
-      const response = await fetch(`${API_BASE_URL}/auth/reset-password`, {
+      await apiRequest('/auth/reset-password', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: forgotEmail.trim(), code: resetCode.trim(), newPassword }),
+        body: { email: forgotEmail.trim(), code: resetCode.trim(), newPassword },
+        authenticated: false,
       });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || 'Could not reset the password.');
       setForgotMessage('Password reset. You can now sign in.');
       setResetStep(1);
       setResetCode('');
@@ -125,13 +128,11 @@ export default function LoginScreen() {
     setVerifyLoading(true);
     setVerifyMessage('Requesting verification code...');
     try {
-      const response = await fetch(`${API_BASE_URL}/auth/resend-verification`, {
+      await apiRequest('/auth/resend-verification', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: verifyEmail.trim() }),
+        body: { email: verifyEmail.trim() },
+        authenticated: false,
       });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || 'Could not request a verification code.');
       setVerifyMessage('If the account exists and needs verification, a code was sent to its email.');
     } catch (error: any) {
       setVerifyMessage(`Error: ${error.message}`);
@@ -144,13 +145,11 @@ export default function LoginScreen() {
     setVerifyLoading(true);
     setVerifyMessage('Verifying email...');
     try {
-      const response = await fetch(`${API_BASE_URL}/auth/verify-email`, {
+      await apiRequest('/auth/verify-email', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: verifyEmail.trim(), code: verificationCode.trim() }),
+        body: { email: verifyEmail.trim(), code: verificationCode.trim() },
+        authenticated: false,
       });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || 'Verification failed.');
       setVerifyMessage('Email verified. You can now sign in.');
       setVerificationCode('');
     } catch (error: any) {
