@@ -7,18 +7,6 @@ const Block = require("../models/Block");
 const Friendship = require("../models/Friendship");
 
 const {
-  sendFriendRequest,
-  acceptFriendRequest,
-} = require("../controllers/friendController");
-
-const { createDM } = require("../controllers/dmController");
-
-const {
-  createConversation,
-  sendMessage,
-} = require("../controllers/conversationController");
-
-const {
   blockUser,
   unblockUser,
   listBlockedUsers,
@@ -52,63 +40,21 @@ const response = () => ({
 });
 
 before(() => {
-  replace(Block, "exists", async ({ $or }) =>
-    blocks.find((block) =>
-      $or.some((condition) => {
-        const matches = (value, expected) =>
-          expected?.$in
-            ? expected.$in.some(
-                (id) => String(id) === String(value)
-              )
-            : String(value) === String(expected);
-
-        return (
-          matches(block.blocker, condition.blocker) &&
-          matches(block.blocked, condition.blocked)
-        );
-      })
-    ) ?? null
-  );
-
-  replace(User, "findOne", () => {
-    const user = {
-      _id: otherId,
-      username: "testuser",
-      status: 1,
-      isVerified: true,
-    };
-
-    return {
-      select() { return this; },
-      lean: async () => user,
-      then(resolve, reject) {
-        return Promise.resolve(user).then(resolve, reject);
-      },
-    };
-  });
-
-  replace(User, "countDocuments", async (filter) =>
-    filter._id.$in.length
-  );
-
   replace(User, "exists", async ({ _id }) =>
     [callerId, otherId].includes(String(_id))
       ? { _id }
       : null
   );
 
-  replace(
-    mongoose.connection,
-    "transaction",
-    async (callback) => callback({})
-  );
-
-  replace(Block, "create", async ([data]) => {
-    if (blocks.some(
-      (block) =>
-        block.blocker === data.blocker &&
-        block.blocked === data.blocked
-    )) {
+  replace(Block, "create", async (data) => {
+    const payload = Array.isArray(data) ? data[0] : data;
+    if (
+      blocks.some(
+        (block) =>
+          block.blocker === payload.blocker &&
+          block.blocked === payload.blocked
+      )
+    ) {
       const error = new Error("Duplicate block");
       error.code = 11000;
       throw error;
@@ -116,12 +62,12 @@ before(() => {
 
     const block = {
       _id: new mongoose.Types.ObjectId(),
-      ...data,
+      ...payload,
       createdAt: new Date(),
     };
 
     blocks.push(block);
-    return [block];
+    return Array.isArray(data) ? [block] : block;
   });
 
   replace(Friendship, "deleteOne", async ({ pairKey }) => {
@@ -179,14 +125,14 @@ const blockRequest = (targetId = otherId) => ({
   body: { userId: targetId },
 });
 
-test("blocking a user removes the existing friendship", async () => {
+test("blocking a user preserves the existing friendship", async () => {
   const res = response();
 
   await blockUser(blockRequest(), res);
 
   assert.equal(res.statusCode, 201);
   assert.equal(blocks.length, 1);
-  assert.equal(friendship, null);
+  assert.ok(friendship);
 });
 
 test("duplicate blocks are rejected", async () => {
@@ -242,7 +188,7 @@ test("blocked users can be listed", async () => {
   assert.equal(res.body.blockedUsers[0].user._id, otherId);
 });
 
-test("unblocking removes the block without restoring friendship", async () => {
+test("unblocking removes the block while keeping friendship", async () => {
   await blockUser(blockRequest(), response());
 
   const res = response();
@@ -254,7 +200,7 @@ test("unblocking removes the block without restoring friendship", async () => {
 
   assert.equal(res.statusCode, 200);
   assert.equal(blocks.length, 0);
-  assert.equal(friendship, null);
+  assert.ok(friendship);
 });
 
 test("unblocking a user who is not blocked returns 404", async () => {
@@ -267,4 +213,3 @@ test("unblocking a user who is not blocked returns 404", async () => {
 
   assert.equal(res.statusCode, 404);
 });
-

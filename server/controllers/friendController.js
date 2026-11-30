@@ -1,4 +1,3 @@
-
 const mongoose = require("mongoose");
 const User = require("../models/User");
 const Friendship = require("../models/Friendship");
@@ -195,15 +194,22 @@ const listFriends = async (req, res) => {
   }
 
   try {
-    const friendships = await Friendship.find({
-      $or: [
-        { requester: userId },
-        { recipient: userId },
-      ],
-    })
-      .populate("requester", "username nickname avatar status statusMessage")
-      .populate("recipient", "username nickname avatar status statusMessage")
-      .sort({ updatedAt: -1 });
+    const [friendships, outgoingBlocks] = await Promise.all([
+      Friendship.find({
+        $or: [
+          { requester: userId },
+          { recipient: userId },
+        ],
+      })
+        .populate("requester", "username nickname avatar status statusMessage")
+        .populate("recipient", "username nickname avatar status statusMessage")
+        .sort({ updatedAt: -1 }),
+      Block.find({ blocker: userId }).select("blocked").lean(),
+    ]);
+
+    const blockedUserIds = new Set(
+      outgoingBlocks.map((b) => b.blocked?.toString()).filter(Boolean)
+    );
 
     const friends = [];
     const incoming = [];
@@ -222,6 +228,7 @@ const listFriends = async (req, res) => {
       const entry = {
         friendshipId: friendship._id,
         user: otherUser,
+        isBlocked: blockedUserIds.has(otherUser._id.toString()),
         createdAt: friendship.createdAt,
       };
 

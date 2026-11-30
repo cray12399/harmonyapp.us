@@ -16,6 +16,7 @@ const socketAuth = require("./middleware/socketAuth");
 const { initializeRealtime } = require("./services/realtimeService");
 const createAdminRouter = require("./routes/adminRoutes");
 const createConversationRouter = require("./routes/conversationRoutes");
+
 const app = express();
 app.set("trust proxy", "loopback");
 const server = http.createServer(app);
@@ -41,6 +42,7 @@ const io = new Server(server, {
   },
 });
 io.use(socketAuth);
+initializeRealtime(io);
 
 app.use(cors());
 app.use(express.json());
@@ -61,8 +63,6 @@ const PORT = process.env.PORT || 4000;
 
 const startServer = async () => {
   await connectDB();
-
-  initializeRealtime(io);
 
   server.listen(PORT, () => {
     console.log(`Harmony API running on port ${PORT}`);

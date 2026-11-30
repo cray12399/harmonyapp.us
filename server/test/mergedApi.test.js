@@ -72,6 +72,7 @@ const revoked = new Set();
 
 before(async () => {
   replace(Block, "exists", async () => null);
+  replace(Block, "find", () => query([]));
   replace(User, "findById", (id) =>
     query(String(id) === String(callerId) ? caller : other)
   );
