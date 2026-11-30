@@ -133,10 +133,11 @@ export default function Register() {
         {step === 1 ? (
           <form onSubmit={handleRegister}>
             <div style={{ marginBottom: '16px' }}>
-              <label style={{ display: 'block', marginBottom: '6px', fontSize: '12px', fontWeight: 'bold', color: '#b5bac1', textTransform: 'uppercase' }}>
+              <label htmlFor="register-username" style={{ display: 'block', marginBottom: '6px', fontSize: '12px', fontWeight: 'bold', color: '#b5bac1', textTransform: 'uppercase' }}>
                 Username (3–20 chars) <span style={{ color: '#f23f43' }}>*</span>
               </label>
               <input
+                id="register-username"
                 type="text"
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
@@ -146,10 +147,11 @@ export default function Register() {
             </div>
 
             <div style={{ marginBottom: '16px' }}>
-              <label style={{ display: 'block', marginBottom: '6px', fontSize: '12px', fontWeight: 'bold', color: '#b5bac1', textTransform: 'uppercase' }}>
+              <label htmlFor="register-nickname" style={{ display: 'block', marginBottom: '6px', fontSize: '12px', fontWeight: 'bold', color: '#b5bac1', textTransform: 'uppercase' }}>
                 Display name <span style={{ color: '#f23f43' }}>*</span>
               </label>
               <input
+                id="register-nickname"
                 type="text"
                 value={nickname}
                 onChange={(e) => setNickname(e.target.value)}
@@ -160,10 +162,11 @@ export default function Register() {
             </div>
 
             <div style={{ marginBottom: '16px' }}>
-              <label style={{ display: 'block', marginBottom: '6px', fontSize: '12px', fontWeight: 'bold', color: '#b5bac1', textTransform: 'uppercase' }}>
+              <label htmlFor="register-email" style={{ display: 'block', marginBottom: '6px', fontSize: '12px', fontWeight: 'bold', color: '#b5bac1', textTransform: 'uppercase' }}>
                 Email <span style={{ color: '#f23f43' }}>*</span>
               </label>
               <input
+                id="register-email"
                 type="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
@@ -173,11 +176,12 @@ export default function Register() {
             </div>
 
             <div style={{ marginBottom: '16px' }}>
-              <label style={{ display: 'block', marginBottom: '6px', fontSize: '12px', fontWeight: 'bold', color: '#b5bac1', textTransform: 'uppercase' }}>
+              <label htmlFor="register-password" style={{ display: 'block', marginBottom: '6px', fontSize: '12px', fontWeight: 'bold', color: '#b5bac1', textTransform: 'uppercase' }}>
                 Password (min 8 chars) <span style={{ color: '#f23f43' }}>*</span>
               </label>
               <div style={{ position: 'relative' }}>
                 <input
+                  id="register-password"
                   type={showPassword ? 'text' : 'password'}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
@@ -191,11 +195,12 @@ export default function Register() {
             </div>
 
             <div style={{ marginBottom: '20px' }}>
-              <label style={{ display: 'block', marginBottom: '6px', fontSize: '12px', fontWeight: 'bold', color: '#b5bac1', textTransform: 'uppercase' }}>
+              <label htmlFor="register-confirm-password" style={{ display: 'block', marginBottom: '6px', fontSize: '12px', fontWeight: 'bold', color: '#b5bac1', textTransform: 'uppercase' }}>
                 Confirm Password <span style={{ color: '#f23f43' }}>*</span>
               </label>
               <div style={{ position: 'relative' }}>
                 <input
+                  id="register-confirm-password"
                   type={showConfirmPassword ? 'text' : 'password'}
                   value={confirmPassword}
                   onChange={(e) => setConfirmPassword(e.target.value)}
