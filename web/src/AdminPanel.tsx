@@ -28,8 +28,13 @@ export default function AdminPanel() {
   const normalizeUser = (user: any): ManagedUser => {
     const username = user.username || 'unknown';
     const displayName = (user.nickname || username).split(/[_\s-]+/).filter(Boolean);
-    const firstName = displayName[0] ? displayName[0].replace(/^[a-z]/, (c: string) => c.toUpperCase()) : 'User';
-    const lastName = displayName.slice(1).join(' ').replace(/(^|\s)[a-z]/g, (c: string) => c.toUpperCase());
+    const firstName = displayName[0]
+      ? displayName[0].replace(/^[a-z]/, (c: string) => c.toUpperCase())
+      : 'User';
+    const lastName = displayName
+      .slice(1)
+      .join(' ')
+      .replace(/(^|\s)[a-z]/g, (c: string) => c.toUpperCase());
 
     return {
       id: user._id || user.id,
@@ -46,8 +51,8 @@ export default function AdminPanel() {
   const normalizeReport = (report: any): ReportedMessage => {
     const groupDeleted = Boolean(
       report.message &&
-      typeof report.message === 'object' &&
-      !report.message.conversation
+        typeof report.message === 'object' &&
+        !report.message.conversation
     );
 
     return {
@@ -57,11 +62,20 @@ export default function AdminPanel() {
       location: groupDeleted
         ? 'Group deleted'
         : report.message?.conversation
-          ? `${report.message.conversation.name || 'Conversation'} (${report.message.conversation.type === 0 ? 'DM' : 'Group'})`
+          ? `${report.message.conversation.name || 'Conversation'} (${
+              report.message.conversation.type === 0 ? 'DM' : 'Group'
+            })`
           : 'Unknown chat',
       reason: report.reason || 'No reason provided',
       messageContent: report.message?.content || 'Message unavailable',
-      timestamp: report.createdAt ? new Date(report.createdAt).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'Unknown time',
+      timestamp: report.createdAt
+        ? new Date(report.createdAt).toLocaleString([], {
+            month: 'short',
+            day: 'numeric',
+            hour: 'numeric',
+            minute: '2-digit',
+          })
+        : 'Unknown time',
       status: report.status || 'pending',
       groupDeleted,
     };
@@ -81,7 +95,13 @@ export default function AdminPanel() {
 
   // Edit User Modal State
   const [editingUser, setEditingUser] = useState<ManagedUser | null>(null);
-  const [editForm, setEditForm] = useState({ username: '', firstName: '', lastName: '', email: '', role: 1 as 1 | 2 });
+  const [editForm, setEditForm] = useState({
+    username: '',
+    firstName: '',
+    lastName: '',
+    email: '',
+    role: 1 as 1 | 2,
+  });
   const [editError, setEditError] = useState('');
   const [showPasswordReset, setShowPasswordReset] = useState(false);
   const [newPassword, setNewPassword] = useState('');
@@ -291,18 +311,21 @@ export default function AdminPanel() {
     setSavingUser(true);
     setEditError('');
     try {
-      const result = await api<{ user: any; message?: string }>(`/api/admin/users/${editingUser.id}`, {
-        method: 'PATCH',
-        body: {
-          username: editForm.username.trim(),
-          nickname: `${editForm.firstName.trim()} ${editForm.lastName.trim()}`.trim(),
-          email: editForm.email.trim(),
-          status: editForm.role === 2 ? 2 : editingUser.enabled ? 1 : 0,
-        },
-      });
-      setUsers((previous) => previous.map((user) =>
-        user.id === editingUser.id ? normalizeUser(result.user) : user
-      ));
+      const result = await api<{ user: any; message?: string }>(
+        `/api/admin/users/${editingUser.id}`,
+        {
+          method: 'PATCH',
+          body: {
+            username: editForm.username.trim(),
+            nickname: `${editForm.firstName.trim()} ${editForm.lastName.trim()}`.trim(),
+            email: editForm.email.trim(),
+            status: editForm.role === 2 ? 2 : editingUser.enabled ? 1 : 0,
+          },
+        }
+      );
+      setUsers((previous) =>
+        previous.map((user) => (user.id === editingUser.id ? normalizeUser(result.user) : user))
+      );
       setEditingUser(null);
       setRefreshMessage(`User management: ${result.message || 'Account updated successfully.'}`);
     } catch (error) {
@@ -335,7 +358,9 @@ export default function AdminPanel() {
       setNewPassword('');
       setConfirmNewPassword('');
     } catch (error) {
-      setPasswordBanner(`Error: ${error instanceof Error ? error.message : 'Could not update password.'}`);
+      setPasswordBanner(
+        `Error: ${error instanceof Error ? error.message : 'Could not update password.'}`
+      );
     } finally {
       setResettingPassword(false);
     }
@@ -372,7 +397,14 @@ export default function AdminPanel() {
         },
       });
       setShowAddAdminModal(false);
-      setNewAdminForm({ username: '', firstName: '', lastName: '', email: '', password: '', confirmPassword: '' });
+      setNewAdminForm({
+        username: '',
+        firstName: '',
+        lastName: '',
+        email: '',
+        password: '',
+        confirmPassword: '',
+      });
       await loadAdminData();
       setRefreshMessage(`User management: ${result.message}`);
     } catch (error) {
@@ -429,15 +461,33 @@ export default function AdminPanel() {
   };
 
   return (
-    <div style={{ flex: 1, padding: '24px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '20px' }}>
-      
+    <div
+      style={{
+        flex: 1,
+        padding: '24px',
+        overflowY: 'auto',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: '20px',
+      }}
+    >
       {/* Admin Sub-Navigation Switcher */}
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '12px', borderBottom: '1px solid #3f4147', paddingBottom: '12px', alignItems: 'center' }}>
+      <div
+        style={{
+          display: 'flex',
+          flexWrap: 'wrap',
+          gap: '12px',
+          borderBottom: '1px solid #3f4147',
+          paddingBottom: '12px',
+          alignItems: 'center',
+        }}
+      >
         <button
+          type="button"
           onClick={() => setAdminSection('users')}
           style={{
             backgroundColor: adminSection === 'users' ? '#5865F2' : '#2b2d31',
-            color: adminSection === 'users' ? '#ffffff' : '#b5bac1',
+            color: adminSection === 'users' ? '#ffffff' : '#c7ccd4',
             border: '1px solid #3f4147',
             padding: '10px 18px',
             borderRadius: '6px',
@@ -450,16 +500,25 @@ export default function AdminPanel() {
           }}
         >
           <span>👥 User Management</span>
-          <span style={{ backgroundColor: 'rgba(0,0,0,0.3)', padding: '2px 8px', borderRadius: '12px', fontSize: '12px' }}>
+          <span
+            style={{
+              backgroundColor: 'rgba(0,0,0,0.35)',
+              color: '#ffffff',
+              padding: '2px 8px',
+              borderRadius: '12px',
+              fontSize: '12px',
+            }}
+          >
             {users.length}
           </span>
         </button>
 
         <button
+          type="button"
           onClick={() => setAdminSection('reports')}
           style={{
             backgroundColor: adminSection === 'reports' ? '#5865F2' : '#2b2d31',
-            color: adminSection === 'reports' ? '#ffffff' : '#b5bac1',
+            color: adminSection === 'reports' ? '#ffffff' : '#c7ccd4',
             border: '1px solid #3f4147',
             padding: '10px 18px',
             borderRadius: '6px',
@@ -473,7 +532,15 @@ export default function AdminPanel() {
         >
           <span>🚩 Reported Messages</span>
           {pendingReportsCount > 0 && (
-            <span style={{ backgroundColor: '#f23f43', color: '#fff', padding: '2px 8px', borderRadius: '12px', fontSize: '12px' }}>
+            <span
+              style={{
+                backgroundColor: '#c92a2e',
+                color: '#ffffff',
+                padding: '2px 8px',
+                borderRadius: '12px',
+                fontSize: '12px',
+              }}
+            >
               {pendingReportsCount} Pending
             </span>
           )}
@@ -504,7 +571,7 @@ export default function AdminPanel() {
         <div
           role="status"
           style={{
-            color: refreshMessage.startsWith('User management') ? '#23a55a' : '#f23f43',
+            color: refreshMessage.startsWith('User management') ? '#4ade80' : '#ff8a8d',
             fontSize: '13px',
           }}
         >
@@ -518,59 +585,115 @@ export default function AdminPanel() {
       {adminSection === 'users' && (
         <>
           {/* Top Action & Filter Bar */}
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '12px', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#2b2d31', padding: '16px', borderRadius: '8px', border: '1px solid #3f4147' }}>
+          <div
+            style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              gap: '12px',
+              alignItems: 'flex-end',
+              justifyContent: 'space-between',
+              backgroundColor: '#2b2d31',
+              padding: '16px',
+              borderRadius: '8px',
+              border: '1px solid #3f4147',
+            }}
+          >
             <div style={{ display: 'flex', flex: 1, minWidth: '280px', gap: '10px', flexWrap: 'wrap' }}>
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => {
-                  setSearchQuery(e.target.value);
-                  setCurrentPage(1);
-                }}
-                placeholder="Search (e.g. userID:1001, lastName:Janke, email:test@...)"
-                style={{ ...inputStyle, flex: 2, minWidth: '240px' }}
-              />
-              <select
-                value={statusFilter}
-                onChange={(e) => {
-                  setStatusFilter(e.target.value as any);
-                  setCurrentPage(1);
-                }}
-                style={{ ...inputStyle, flex: 1, minWidth: '150px', cursor: 'pointer' }}
-              >
-                <option value="all">All Statuses</option>
-                <option value="active">Active Only</option>
-                <option value="disabled">Disabled Only</option>
-                <option value="admin">Admin Only</option>
-              </select>
+              <div style={{ flex: 2, minWidth: '240px' }}>
+                <label
+                  htmlFor="user-search-input"
+                  style={{
+                    display: 'block',
+                    fontSize: '11px',
+                    fontWeight: 'bold',
+                    color: '#c7ccd4',
+                    marginBottom: '4px',
+                    textTransform: 'uppercase',
+                  }}
+                >
+                  Search Users
+                </label>
+                <input
+                  id="user-search-input"
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => {
+                    setSearchQuery(e.target.value);
+                    setCurrentPage(1);
+                  }}
+                  placeholder="Search (e.g. userID:1001, lastName:Janke, email:test@...)"
+                  style={inputStyle}
+                />
+              </div>
+
+              <div style={{ flex: 1, minWidth: '150px' }}>
+                <label
+                  htmlFor="user-status-filter"
+                  style={{
+                    display: 'block',
+                    fontSize: '11px',
+                    fontWeight: 'bold',
+                    color: '#c7ccd4',
+                    marginBottom: '4px',
+                    textTransform: 'uppercase',
+                  }}
+                >
+                  Filter by Status
+                </label>
+                <select
+                  id="user-status-filter"
+                  value={statusFilter}
+                  onChange={(e) => {
+                    setStatusFilter(e.target.value as any);
+                    setCurrentPage(1);
+                  }}
+                  style={{ ...inputStyle, cursor: 'pointer' }}
+                >
+                  <option value="all">All Statuses</option>
+                  <option value="active">Active Only</option>
+                  <option value="disabled">Disabled Only</option>
+                  <option value="admin">Admin Only</option>
+                </select>
+              </div>
             </div>
 
             <div style={{ display: 'flex', gap: '10px' }}>
               <button
+                type="button"
                 onClick={handleToggleAllUsers}
                 disabled={updatingAllUsers || regularUsers.length === 0}
                 style={{
-                  backgroundColor: updatingAllUsers ? '#3f4147' : allRegularDisabled ? '#23a55a' : '#f23f43',
-                  color: '#fff',
+                  backgroundColor: updatingAllUsers
+                    ? '#3f4147'
+                    : allRegularDisabled
+                      ? '#1b7f44'
+                      : '#c92a2e',
+                  color: '#ffffff',
                   border: 'none',
                   padding: '9px 16px',
                   borderRadius: '4px',
                   fontWeight: 'bold',
                   fontSize: '13px',
-                  cursor: updatingAllUsers || regularUsers.length === 0 ? 'not-allowed' : 'pointer',
+                  cursor:
+                    updatingAllUsers || regularUsers.length === 0 ? 'not-allowed' : 'pointer',
                 }}
               >
-                {updatingAllUsers ? 'Updating…' : allRegularDisabled ? '⚡ Enable All' : '⏻ Disable All'}
+                {updatingAllUsers
+                  ? 'Updating…'
+                  : allRegularDisabled
+                    ? '⚡ Enable All'
+                    : '⏻ Disable All'}
               </button>
 
               <button
+                type="button"
                 onClick={() => {
                   setAddAdminError('');
                   setShowAddAdminModal(true);
                 }}
                 style={{
                   backgroundColor: '#5865F2',
-                  color: '#fff',
+                  color: '#ffffff',
                   border: 'none',
                   padding: '9px 16px',
                   borderRadius: '4px',
@@ -585,11 +708,33 @@ export default function AdminPanel() {
           </div>
 
           {/* Users Table Card */}
-          <div style={{ backgroundColor: '#2b2d31', borderRadius: '8px', border: '1px solid #3f4147', overflow: 'hidden' }}>
+          <div
+            style={{
+              backgroundColor: '#2b2d31',
+              borderRadius: '8px',
+              border: '1px solid #3f4147',
+              overflow: 'hidden',
+            }}
+          >
             <div style={{ overflowX: 'auto' }}>
-              <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '14px' }}>
+              <table
+                style={{
+                  width: '100%',
+                  borderCollapse: 'collapse',
+                  textAlign: 'left',
+                  fontSize: '14px',
+                }}
+              >
                 <thead>
-                  <tr style={{ backgroundColor: '#1e1f22', color: '#949ba4', fontSize: '12px', textTransform: 'uppercase', borderBottom: '1px solid #3f4147' }}>
+                  <tr
+                    style={{
+                      backgroundColor: '#1e1f22',
+                      color: '#c7ccd4',
+                      fontSize: '12px',
+                      textTransform: 'uppercase',
+                      borderBottom: '1px solid #3f4147',
+                    }}
+                  >
                     <th style={{ padding: '14px 16px' }}>ID</th>
                     <th style={{ padding: '14px 16px' }}>Name</th>
                     <th style={{ padding: '14px 16px' }}>Username</th>
@@ -601,7 +746,10 @@ export default function AdminPanel() {
                 <tbody>
                   {pageItems.length === 0 ? (
                     <tr>
-                      <td colSpan={7} style={{ padding: '32px', textAlign: 'center', color: '#949ba4' }}>
+                      <td
+                        colSpan={6}
+                        style={{ padding: '32px', textAlign: 'center', color: '#b5bac1' }}
+                      >
                         No users found matching your criteria.
                       </td>
                     </tr>
@@ -610,33 +758,62 @@ export default function AdminPanel() {
                       const isAdmin = user.role === 2;
                       return (
                         <tr key={user.id} style={{ borderBottom: '1px solid #35373c' }}>
-                          <td style={{ padding: '12px 16px', color: '#949ba4' }}>{user.id}</td>
+                          <td style={{ padding: '12px 16px', color: '#b5bac1' }}>{user.id}</td>
                           <td style={{ padding: '12px 16px', color: '#f2f3f5' }}>
                             {user.firstName} {user.lastName}
                             {isAdmin && (
-                              <span style={{ marginLeft: '8px', backgroundColor: '#5865F2', color: '#fff', fontSize: '11px', padding: '2px 6px', borderRadius: '4px', fontWeight: 'bold' }}>
+                              <span
+                                style={{
+                                  marginLeft: '8px',
+                                  backgroundColor: '#4752c4',
+                                  color: '#ffffff',
+                                  fontSize: '11px',
+                                  padding: '2px 6px',
+                                  borderRadius: '4px',
+                                  fontWeight: 'bold',
+                                }}
+                              >
                                 ADMIN
                               </span>
                             )}
                           </td>
-                          <td style={{ padding: '12px 16px', fontWeight: 'bold', color: '#f2f3f5' }}>@{user.username}</td>
-                          <td style={{ padding: '12px 16px', color: '#dbdee1' }}>{user.email}</td>
+                          <td style={{ padding: '12px 16px', fontWeight: 'bold', color: '#f2f3f5' }}>
+                            @{user.username}
+                          </td>
+                          <td style={{ padding: '12px 16px', color: '#e6e8eb' }}>{user.email}</td>
                           <td style={{ padding: '12px 16px' }}>
                             <span
                               style={{
-                                backgroundColor: user.enabled ? 'rgba(35, 165, 90, 0.2)' : 'rgba(242, 63, 67, 0.2)',
-                                  color: !user.enabled ? '#f23f43' : user.verified ? '#23a55a' : '#f0b232',
+                                backgroundColor: user.enabled
+                                  ? 'rgba(35, 165, 90, 0.2)'
+                                  : 'rgba(242, 63, 67, 0.2)',
+                                color: !user.enabled
+                                  ? '#ff8a8d'
+                                  : user.verified
+                                    ? '#4ade80'
+                                    : '#f0b232',
                                 padding: '4px 8px',
                                 borderRadius: '4px',
                                 fontSize: '12px',
                                 fontWeight: 'bold',
                               }}
                             >
-                              {!user.enabled ? 'Disabled' : user.verified ? 'Active' : 'Unverified'}
+                              {!user.enabled
+                                ? 'Disabled'
+                                : user.verified
+                                  ? 'Active'
+                                  : 'Unverified'}
                             </span>
                           </td>
-                          <td style={{ padding: '12px 16px', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                          <td
+                            style={{
+                              padding: '12px 16px',
+                              textAlign: 'right',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
                             <button
+                              type="button"
                               onClick={() => openEditModal(user)}
                               style={{
                                 backgroundColor: '#3f4147',
@@ -654,11 +831,12 @@ export default function AdminPanel() {
                             </button>
                             {!isAdmin ? (
                               <button
+                                type="button"
                                 onClick={() => handleToggleSingleUser(user.id)}
                                 style={{
                                   backgroundColor: 'transparent',
-                                  color: user.enabled ? '#f23f43' : '#23a55a',
-                                  border: `1px solid ${user.enabled ? '#f23f43' : '#23a55a'}`,
+                                  color: user.enabled ? '#ff8a8d' : '#4ade80',
+                                  border: `1px solid ${user.enabled ? '#ff8a8d' : '#4ade80'}`,
                                   padding: '5px 10px',
                                   borderRadius: '4px',
                                   fontSize: '12px',
@@ -669,7 +847,15 @@ export default function AdminPanel() {
                                 {user.enabled ? 'Disable' : 'Enable'}
                               </button>
                             ) : (
-                              <span style={{ fontSize: '12px', color: '#949ba4', padding: '5px 8px' }}>System Admin</span>
+                              <span
+                                style={{
+                                  fontSize: '12px',
+                                  color: '#b5bac1',
+                                  padding: '5px 8px',
+                                }}
+                              >
+                                System Admin
+                              </span>
                             )}
                           </td>
                         </tr>
@@ -681,26 +867,46 @@ export default function AdminPanel() {
             </div>
 
             {/* Pagination Footer */}
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '14px 16px', backgroundColor: '#232428', fontSize: '13px', color: '#949ba4' }}>
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                padding: '14px 16px',
+                backgroundColor: '#232428',
+                fontSize: '13px',
+                color: '#b5bac1',
+              }}
+            >
               <span>
-                Showing {totalEntries === 0 ? 0 : startIndex + 1} to {endIndex} of {totalEntries} entries
+                Showing {totalEntries === 0 ? 0 : startIndex + 1} to {endIndex} of {totalEntries}{' '}
+                entries
               </span>
               {totalPages > 1 && (
                 <div style={{ display: 'flex', gap: '6px' }}>
                   <button
+                    type="button"
                     disabled={safePage === 1}
                     onClick={() => setCurrentPage(safePage - 1)}
-                    style={{ backgroundColor: '#313338', color: safePage === 1 ? '#5c5e66' : '#f2f3f5', border: 'none', padding: '6px 10px', borderRadius: '4px', cursor: safePage === 1 ? 'not-allowed' : 'pointer' }}
+                    style={{
+                      backgroundColor: '#313338',
+                      color: safePage === 1 ? '#8e929b' : '#f2f3f5',
+                      border: 'none',
+                      padding: '6px 10px',
+                      borderRadius: '4px',
+                      cursor: safePage === 1 ? 'not-allowed' : 'pointer',
+                    }}
                   >
                     Previous
                   </button>
                   {Array.from({ length: totalPages }, (_, i) => i + 1).map((page) => (
                     <button
+                      type="button"
                       key={page}
                       onClick={() => setCurrentPage(page)}
                       style={{
                         backgroundColor: page === safePage ? '#5865F2' : '#313338',
-                        color: '#fff',
+                        color: '#ffffff',
                         border: 'none',
                         padding: '6px 10px',
                         borderRadius: '4px',
@@ -712,9 +918,17 @@ export default function AdminPanel() {
                     </button>
                   ))}
                   <button
+                    type="button"
                     disabled={safePage === totalPages}
                     onClick={() => setCurrentPage(safePage + 1)}
-                    style={{ backgroundColor: '#313338', color: safePage === totalPages ? '#5c5e66' : '#f2f3f5', border: 'none', padding: '6px 10px', borderRadius: '4px', cursor: safePage === totalPages ? 'not-allowed' : 'pointer' }}
+                    style={{
+                      backgroundColor: '#313338',
+                      color: safePage === totalPages ? '#8e929b' : '#f2f3f5',
+                      border: 'none',
+                      padding: '6px 10px',
+                      borderRadius: '4px',
+                      cursor: safePage === totalPages ? 'not-allowed' : 'pointer',
+                    }}
                   >
                     Next
                   </button>
@@ -731,32 +945,86 @@ export default function AdminPanel() {
       {adminSection === 'reports' && (
         <>
           {/* Filter & Search Bar for Reports */}
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '12px', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#2b2d31', padding: '16px', borderRadius: '8px', border: '1px solid #3f4147' }}>
+          <div
+            style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              gap: '12px',
+              alignItems: 'flex-end',
+              justifyContent: 'space-between',
+              backgroundColor: '#2b2d31',
+              padding: '16px',
+              borderRadius: '8px',
+              border: '1px solid #3f4147',
+            }}
+          >
             <div style={{ display: 'flex', flex: 1, minWidth: '280px', gap: '10px', flexWrap: 'wrap' }}>
-              <input
-                type="text"
-                value={reportSearch}
-                onChange={(e) => setReportSearch(e.target.value)}
-                placeholder="Search reported messages by user, keyword, channel, or reason..."
-                style={{ ...inputStyle, flex: 2, minWidth: '240px' }}
-              />
-              <select
-                value={reportFilter}
-                onChange={(e) => setReportFilter(e.target.value as any)}
-                style={{ ...inputStyle, flex: 1, minWidth: '170px', cursor: 'pointer' }}
-              >
-                <option value="pending">Pending Review ({pendingReportsCount})</option>
-                <option value="all">All Reports ({reports.length})</option>
-                <option value="kept">Kept Messages</option>
-                <option value="deleted">Deleted Messages</option>
-              </select>
+              <div style={{ flex: 2, minWidth: '240px' }}>
+                <label
+                  htmlFor="report-search-input"
+                  style={{
+                    display: 'block',
+                    fontSize: '11px',
+                    fontWeight: 'bold',
+                    color: '#c7ccd4',
+                    marginBottom: '4px',
+                    textTransform: 'uppercase',
+                  }}
+                >
+                  Search Reports
+                </label>
+                <input
+                  id="report-search-input"
+                  type="text"
+                  value={reportSearch}
+                  onChange={(e) => setReportSearch(e.target.value)}
+                  placeholder="Search reported messages by user, keyword, channel, or reason..."
+                  style={inputStyle}
+                />
+              </div>
+
+              <div style={{ flex: 1, minWidth: '170px' }}>
+                <label
+                  htmlFor="report-status-filter"
+                  style={{
+                    display: 'block',
+                    fontSize: '11px',
+                    fontWeight: 'bold',
+                    color: '#c7ccd4',
+                    marginBottom: '4px',
+                    textTransform: 'uppercase',
+                  }}
+                >
+                  Filter Reports
+                </label>
+                <select
+                  id="report-status-filter"
+                  value={reportFilter}
+                  onChange={(e) => setReportFilter(e.target.value as any)}
+                  style={{ ...inputStyle, cursor: 'pointer' }}
+                >
+                  <option value="pending">Pending Review ({pendingReportsCount})</option>
+                  <option value="all">All Reports ({reports.length})</option>
+                  <option value="kept">Kept Messages</option>
+                  <option value="deleted">Deleted Messages</option>
+                </select>
+              </div>
             </div>
           </div>
 
           {/* Reported Messages List */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
             {filteredReports.length === 0 ? (
-              <div style={{ backgroundColor: '#2b2d31', border: '1px solid #3f4147', borderRadius: '8px', padding: '40px', textAlign: 'center', color: '#949ba4' }}>
+              <div
+                style={{
+                  backgroundColor: '#2b2d31',
+                  border: '1px solid #3f4147',
+                  borderRadius: '8px',
+                  padding: '40px',
+                  textAlign: 'center',
+                  color: '#b5bac1',
+                }}
+              >
                 No reported messages found in this category.
               </div>
             ) : (
@@ -774,34 +1042,95 @@ export default function AdminPanel() {
                   }}
                 >
                   {/* Card Top Metadata Row */}
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      flexWrap: 'wrap',
+                      gap: '8px',
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '10px',
+                        flexWrap: 'wrap',
+                      }}
+                    >
                       <span style={{ fontWeight: 'bold', color: '#f2f3f5', fontSize: '15px' }}>
                         @{report.senderUsername}
                       </span>
-                      <span style={{ fontSize: '12px', color: '#949ba4' }}>
-                        in <strong style={{ color: '#dbdee1' }}>{report.location}</strong> • {report.timestamp}
+                      <span style={{ fontSize: '12px', color: '#b5bac1' }}>
+                        in <strong style={{ color: '#e6e8eb' }}>{report.location}</strong> •{' '}
+                        {report.timestamp}
                       </span>
-                      <span style={{ backgroundColor: 'rgba(242, 63, 67, 0.18)', color: '#f23f43', padding: '3px 8px', borderRadius: '4px', fontSize: '12px', fontWeight: 'bold' }}>
+                      <span
+                        style={{
+                          backgroundColor: 'rgba(242, 63, 67, 0.2)',
+                          color: '#ff8a8d',
+                          padding: '3px 8px',
+                          borderRadius: '4px',
+                          fontSize: '12px',
+                          fontWeight: 'bold',
+                        }}
+                      >
                         Reason: {report.reason}
                       </span>
                     </div>
 
                     <div>
                       {report.groupDeleted ? (
-                        <span style={{ backgroundColor: 'rgba(240, 178, 50, 0.2)', color: '#f0b232', padding: '4px 10px', borderRadius: '4px', fontSize: '12px', fontWeight: 'bold' }}>
+                        <span
+                          style={{
+                            backgroundColor: 'rgba(240, 178, 50, 0.2)',
+                            color: '#f0b232',
+                            padding: '4px 10px',
+                            borderRadius: '4px',
+                            fontSize: '12px',
+                            fontWeight: 'bold',
+                          }}
+                        >
                           Group deleted
                         </span>
                       ) : report.status === 'pending' ? (
-                        <span style={{ backgroundColor: 'rgba(240, 178, 50, 0.2)', color: '#f0b232', padding: '4px 10px', borderRadius: '4px', fontSize: '12px', fontWeight: 'bold' }}>
+                        <span
+                          style={{
+                            backgroundColor: 'rgba(240, 178, 50, 0.2)',
+                            color: '#f0b232',
+                            padding: '4px 10px',
+                            borderRadius: '4px',
+                            fontSize: '12px',
+                            fontWeight: 'bold',
+                          }}
+                        >
                           Pending Review
                         </span>
                       ) : report.status === 'kept' ? (
-                        <span style={{ backgroundColor: 'rgba(35, 165, 90, 0.2)', color: '#23a55a', padding: '4px 10px', borderRadius: '4px', fontSize: '12px', fontWeight: 'bold' }}>
+                        <span
+                          style={{
+                            backgroundColor: 'rgba(35, 165, 90, 0.2)',
+                            color: '#4ade80',
+                            padding: '4px 10px',
+                            borderRadius: '4px',
+                            fontSize: '12px',
+                            fontWeight: 'bold',
+                          }}
+                        >
                           ✓ Kept (Dismissed)
                         </span>
                       ) : (
-                        <span style={{ backgroundColor: 'rgba(242, 63, 67, 0.2)', color: '#f23f43', padding: '4px 10px', borderRadius: '4px', fontSize: '12px', fontWeight: 'bold' }}>
+                        <span
+                          style={{
+                            backgroundColor: 'rgba(242, 63, 67, 0.2)',
+                            color: '#ff8a8d',
+                            padding: '4px 10px',
+                            borderRadius: '4px',
+                            fontSize: '12px',
+                            fontWeight: 'bold',
+                          }}
+                        >
                           ✕ Message Removed
                         </span>
                       )}
@@ -812,26 +1141,40 @@ export default function AdminPanel() {
                   <div
                     style={{
                       backgroundColor: '#1e1f22',
-                      borderLeft: `4px solid ${report.status === 'deleted' ? '#f23f43' : '#5865F2'}`,
+                      borderLeft: `4px solid ${
+                        report.status === 'deleted' ? '#c92a2e' : '#5865F2'
+                      }`,
                       padding: '12px 14px',
                       borderRadius: '4px',
-                      color: report.status === 'deleted' ? '#949ba4' : '#f2f3f5',
+                      color: report.status === 'deleted' ? '#b5bac1' : '#f2f3f5',
                       fontStyle: report.status === 'deleted' ? 'italic' : 'normal',
                       fontSize: '14px',
                       wordBreak: 'break-word',
                     }}
                   >
-                    {report.status === 'deleted' ? '[Message removed by administrator]' : report.messageContent}
+                    {report.status === 'deleted'
+                      ? '[Message removed by administrator]'
+                      : report.messageContent}
                   </div>
 
                   {/* Card Footer: Reporter Info + Moderation Buttons */}
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
-                    <span style={{ fontSize: '12px', color: '#949ba4' }}>
-                      Reported by <strong style={{ color: '#dbdee1' }}>@{report.reportedBy}</strong> (Report #{report.id})
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      flexWrap: 'wrap',
+                      gap: '10px',
+                    }}
+                  >
+                    <span style={{ fontSize: '12px', color: '#b5bac1' }}>
+                      Reported by <strong style={{ color: '#e6e8eb' }}>@{report.reportedBy}</strong>{' '}
+                      (Report #{report.id})
                     </span>
 
                     <div style={{ display: 'flex', gap: '8px' }}>
                       <button
+                        type="button"
                         onClick={() => setInspectingReport(report)}
                         style={{
                           backgroundColor: '#3f4147',
@@ -847,22 +1190,33 @@ export default function AdminPanel() {
                         Review Details
                       </button>
 
-                      {report.status === 'pending' && (
-                        report.groupDeleted ? (
+                      {report.status === 'pending' &&
+                        (report.groupDeleted ? (
                           <button
+                            type="button"
                             onClick={() => handleReportDecision(report.id, 'kept')}
-                            style={{ backgroundColor: 'transparent', color: '#23a55a', border: '1px solid #23a55a', padding: '6px 14px', borderRadius: '4px', fontSize: '12px', fontWeight: 'bold', cursor: 'pointer' }}
+                            style={{
+                              backgroundColor: 'transparent',
+                              color: '#4ade80',
+                              border: '1px solid #4ade80',
+                              padding: '6px 14px',
+                              borderRadius: '4px',
+                              fontSize: '12px',
+                              fontWeight: 'bold',
+                              cursor: 'pointer',
+                            }}
                           >
                             ✓ Mark as seen
                           </button>
                         ) : (
                           <>
                             <button
+                              type="button"
                               onClick={() => handleReportDecision(report.id, 'kept')}
                               style={{
                                 backgroundColor: 'transparent',
-                                color: '#23a55a',
-                                border: '1px solid #23a55a',
+                                color: '#4ade80',
+                                border: '1px solid #4ade80',
                                 padding: '6px 14px',
                                 borderRadius: '4px',
                                 fontSize: '12px',
@@ -874,11 +1228,12 @@ export default function AdminPanel() {
                             </button>
 
                             <button
+                              type="button"
                               onClick={() => handleReportDecision(report.id, 'deleted')}
                               style={{
                                 backgroundColor: 'transparent',
-                                color: '#f23f43',
-                                border: '1px solid #f23f43',
+                                color: '#ff8a8d',
+                                border: '1px solid #ff8a8d',
                                 padding: '6px 14px',
                                 borderRadius: '4px',
                                 fontSize: '12px',
@@ -889,8 +1244,7 @@ export default function AdminPanel() {
                               🗑️ Remove Message
                             </button>
                           </>
-                        )
-                      )}
+                        ))}
                     </div>
                   </div>
                 </div>
@@ -904,57 +1258,156 @@ export default function AdminPanel() {
       {/* MODAL: Inspect Reported Message                                       */}
       {/* ===================================================================== */}
       {inspectingReport && (
-        <div style={{ position: 'fixed', top: 0, left: 0, width: '100vw', height: '100vh', backgroundColor: 'rgba(0,0,0,0.75)', display: 'flex', justifyContent: 'center', alignItems: 'center', zIndex: 130 }}>
-          <div style={{ backgroundColor: '#313338', padding: '24px', borderRadius: '8px', width: '480px', maxWidth: '92vw', boxShadow: '0 12px 32px rgba(0,0,0,0.6)' }}>
-            <h3 style={{ color: '#f2f3f5', marginTop: 0, marginBottom: '12px' }}>🚩 Review Report #{inspectingReport.id}</h3>
+        <div
+          style={{
+            position: 'fixed',
+            top: 0,
+            left: 0,
+            width: '100vw',
+            height: '100vh',
+            backgroundColor: 'rgba(0,0,0,0.75)',
+            display: 'flex',
+            justifyContent: 'center',
+            alignItems: 'center',
+            zIndex: 130,
+          }}
+        >
+          <div
+            style={{
+              backgroundColor: '#313338',
+              padding: '24px',
+              borderRadius: '8px',
+              width: '480px',
+              maxWidth: '92vw',
+              boxShadow: '0 12px 32px rgba(0,0,0,0.6)',
+            }}
+          >
+            <h3 style={{ color: '#f2f3f5', marginTop: 0, marginBottom: '12px' }}>
+              🚩 Review Report #{inspectingReport.id}
+            </h3>
 
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', fontSize: '13px', color: '#dbdee1', marginBottom: '16px' }}>
-              <div><strong>Author:</strong> @{inspectingReport.senderUsername}</div>
-              <div><strong>Reported By:</strong> @{inspectingReport.reportedBy}</div>
-              <div><strong>Channel / Location:</strong> {inspectingReport.location}</div>
-              <div><strong>Timestamp:</strong> {inspectingReport.timestamp}</div>
-              <div><strong>Flag Reason:</strong> <span style={{ color: '#f23f43' }}>{inspectingReport.reason}</span></div>
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '10px',
+                fontSize: '13px',
+                color: '#e6e8eb',
+                marginBottom: '16px',
+              }}
+            >
+              <div>
+                <strong>Author:</strong> @{inspectingReport.senderUsername}
+              </div>
+              <div>
+                <strong>Reported By:</strong> @{inspectingReport.reportedBy}
+              </div>
+              <div>
+                <strong>Channel / Location:</strong> {inspectingReport.location}
+              </div>
+              <div>
+                <strong>Timestamp:</strong> {inspectingReport.timestamp}
+              </div>
+              <div>
+                <strong>Flag Reason:</strong>{' '}
+                <span style={{ color: '#ff8a8d' }}>{inspectingReport.reason}</span>
+              </div>
             </div>
 
-            <div style={{ fontSize: '11px', fontWeight: 'bold', color: '#b5bac1', marginBottom: '6px', textTransform: 'uppercase' }}>
+            <div
+              style={{
+                fontSize: '11px',
+                fontWeight: 'bold',
+                color: '#c7ccd4',
+                marginBottom: '6px',
+                textTransform: 'uppercase',
+              }}
+            >
               Message Content
             </div>
-            <div style={{ backgroundColor: '#1e1f22', padding: '14px', borderRadius: '6px', border: '1px solid #111214', color: '#f2f3f5', fontSize: '14px', marginBottom: '20px', wordBreak: 'break-word' }}>
+            <div
+              style={{
+                backgroundColor: '#1e1f22',
+                padding: '14px',
+                borderRadius: '6px',
+                border: '1px solid #111214',
+                color: '#f2f3f5',
+                fontSize: '14px',
+                marginBottom: '20px',
+                wordBreak: 'break-word',
+              }}
+            >
               {inspectingReport.messageContent}
             </div>
 
             <div style={{ display: 'flex', justifyContent: 'space-between', gap: '10px' }}>
               <button
+                type="button"
                 onClick={() => setInspectingReport(null)}
-                style={{ backgroundColor: 'transparent', color: '#dbdee1', border: 'none', cursor: 'pointer', padding: '8px 12px' }}
+                style={{
+                  backgroundColor: 'transparent',
+                  color: '#e6e8eb',
+                  border: 'none',
+                  cursor: 'pointer',
+                  padding: '8px 12px',
+                }}
               >
                 Close
               </button>
-              {inspectingReport.status === 'pending' && (
-                inspectingReport.groupDeleted ? (
+              {inspectingReport.status === 'pending' &&
+                (inspectingReport.groupDeleted ? (
                   <button
+                    type="button"
                     onClick={() => handleReportDecision(inspectingReport.id, 'kept')}
-                    style={{ backgroundColor: '#23a55a', color: '#fff', border: 'none', padding: '9px 16px', borderRadius: '4px', fontWeight: 'bold', fontSize: '13px', cursor: 'pointer' }}
+                    style={{
+                      backgroundColor: '#1b7f44',
+                      color: '#ffffff',
+                      border: 'none',
+                      padding: '9px 16px',
+                      borderRadius: '4px',
+                      fontWeight: 'bold',
+                      fontSize: '13px',
+                      cursor: 'pointer',
+                    }}
                   >
                     ✓ Mark as seen
                   </button>
                 ) : (
                   <div style={{ display: 'flex', gap: '10px' }}>
                     <button
+                      type="button"
                       onClick={() => handleReportDecision(inspectingReport.id, 'kept')}
-                      style={{ backgroundColor: '#23a55a', color: '#fff', border: 'none', padding: '9px 16px', borderRadius: '4px', fontWeight: 'bold', fontSize: '13px', cursor: 'pointer' }}
+                      style={{
+                        backgroundColor: '#1b7f44',
+                        color: '#ffffff',
+                        border: 'none',
+                        padding: '9px 16px',
+                        borderRadius: '4px',
+                        fontWeight: 'bold',
+                        fontSize: '13px',
+                        cursor: 'pointer',
+                      }}
                     >
                       ✓ Keep Message
                     </button>
                     <button
+                      type="button"
                       onClick={() => handleReportDecision(inspectingReport.id, 'deleted')}
-                      style={{ backgroundColor: '#f23f43', color: '#fff', border: 'none', padding: '9px 16px', borderRadius: '4px', fontWeight: 'bold', fontSize: '13px', cursor: 'pointer' }}
+                      style={{
+                        backgroundColor: '#c92a2e',
+                        color: '#ffffff',
+                        border: 'none',
+                        padding: '9px 16px',
+                        borderRadius: '4px',
+                        fontWeight: 'bold',
+                        fontSize: '13px',
+                        cursor: 'pointer',
+                      }}
                     >
                       🗑️ Get Rid of Message
                     </button>
                   </div>
-                )
-              )}
+                ))}
             </div>
           </div>
         </div>
@@ -964,37 +1417,142 @@ export default function AdminPanel() {
       {/* MODAL: Edit Managed User & Reset Password                             */}
       {/* ===================================================================== */}
       {editingUser && (
-        <div style={{ position: 'fixed', top: 0, left: 0, width: '100vw', height: '100vh', backgroundColor: 'rgba(0,0,0,0.75)', display: 'flex', justifyContent: 'center', alignItems: 'center', zIndex: 120 }}>
-          <div style={{ backgroundColor: '#313338', padding: '24px', borderRadius: '8px', width: '460px', maxHeight: '90vh', overflowY: 'auto', boxShadow: '0 12px 32px rgba(0,0,0,0.6)' }}>
-            <h3 style={{ color: '#f2f3f5', marginTop: 0, marginBottom: '16px' }}>Edit User (ID: {editingUser.id})</h3>
+        <div
+          style={{
+            position: 'fixed',
+            top: 0,
+            left: 0,
+            width: '100vw',
+            height: '100vh',
+            backgroundColor: 'rgba(0,0,0,0.75)',
+            display: 'flex',
+            justifyContent: 'center',
+            alignItems: 'center',
+            zIndex: 120,
+          }}
+        >
+          <div
+            style={{
+              backgroundColor: '#313338',
+              padding: '24px',
+              borderRadius: '8px',
+              width: '460px',
+              maxHeight: '90vh',
+              overflowY: 'auto',
+              boxShadow: '0 12px 32px rgba(0,0,0,0.6)',
+            }}
+          >
+            <h3 style={{ color: '#f2f3f5', marginTop: 0, marginBottom: '16px' }}>
+              Edit User (ID: {editingUser.id})
+            </h3>
 
-            {editError && <div style={{ color: '#f23f43', fontSize: '13px', marginBottom: '12px' }}>{editError}</div>}
+            {editError && (
+              <div style={{ color: '#ff8a8d', fontSize: '13px', marginBottom: '12px' }}>
+                {editError}
+              </div>
+            )}
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
               <div>
-                <label style={{ fontSize: '11px', fontWeight: 'bold', color: '#b5bac1', display: 'block', marginBottom: '4px' }}>USERNAME</label>
-                <input style={inputStyle} value={editForm.username} onChange={(e) => setEditForm({ ...editForm, username: e.target.value })} />
+                <label
+                  htmlFor="edit-user-username"
+                  style={{
+                    fontSize: '11px',
+                    fontWeight: 'bold',
+                    color: '#c7ccd4',
+                    display: 'block',
+                    marginBottom: '4px',
+                  }}
+                >
+                  USERNAME
+                </label>
+                <input
+                  id="edit-user-username"
+                  style={inputStyle}
+                  value={editForm.username}
+                  onChange={(e) => setEditForm({ ...editForm, username: e.target.value })}
+                />
               </div>
 
               <div style={{ display: 'flex', gap: '10px' }}>
                 <div style={{ flex: 1 }}>
-                  <label style={{ fontSize: '11px', fontWeight: 'bold', color: '#b5bac1', display: 'block', marginBottom: '4px' }}>FIRST NAME</label>
-                  <input style={inputStyle} value={editForm.firstName} onChange={(e) => setEditForm({ ...editForm, firstName: e.target.value })} />
+                  <label
+                    htmlFor="edit-user-firstname"
+                    style={{
+                      fontSize: '11px',
+                      fontWeight: 'bold',
+                      color: '#c7ccd4',
+                      display: 'block',
+                      marginBottom: '4px',
+                    }}
+                  >
+                    FIRST NAME
+                  </label>
+                  <input
+                    id="edit-user-firstname"
+                    style={inputStyle}
+                    value={editForm.firstName}
+                    onChange={(e) => setEditForm({ ...editForm, firstName: e.target.value })}
+                  />
                 </div>
                 <div style={{ flex: 1 }}>
-                  <label style={{ fontSize: '11px', fontWeight: 'bold', color: '#b5bac1', display: 'block', marginBottom: '4px' }}>LAST NAME</label>
-                  <input style={inputStyle} value={editForm.lastName} onChange={(e) => setEditForm({ ...editForm, lastName: e.target.value })} />
+                  <label
+                    htmlFor="edit-user-lastname"
+                    style={{
+                      fontSize: '11px',
+                      fontWeight: 'bold',
+                      color: '#c7ccd4',
+                      display: 'block',
+                      marginBottom: '4px',
+                    }}
+                  >
+                    LAST NAME
+                  </label>
+                  <input
+                    id="edit-user-lastname"
+                    style={inputStyle}
+                    value={editForm.lastName}
+                    onChange={(e) => setEditForm({ ...editForm, lastName: e.target.value })}
+                  />
                 </div>
               </div>
 
               <div>
-                <label style={{ fontSize: '11px', fontWeight: 'bold', color: '#b5bac1', display: 'block', marginBottom: '4px' }}>EMAIL ADDRESS</label>
-                <input style={inputStyle} value={editForm.email} onChange={(e) => setEditForm({ ...editForm, email: e.target.value })} />
+                <label
+                  htmlFor="edit-user-email"
+                  style={{
+                    fontSize: '11px',
+                    fontWeight: 'bold',
+                    color: '#c7ccd4',
+                    display: 'block',
+                    marginBottom: '4px',
+                  }}
+                >
+                  EMAIL ADDRESS
+                </label>
+                <input
+                  id="edit-user-email"
+                  style={inputStyle}
+                  value={editForm.email}
+                  onChange={(e) => setEditForm({ ...editForm, email: e.target.value })}
+                />
               </div>
 
               <div>
-                <label style={{ fontSize: '11px', fontWeight: 'bold', color: '#b5bac1', display: 'block', marginBottom: '4px' }}>PRIVILEGE LEVEL / ROLE</label>
+                <label
+                  htmlFor="edit-user-role"
+                  style={{
+                    fontSize: '11px',
+                    fontWeight: 'bold',
+                    color: '#c7ccd4',
+                    display: 'block',
+                    marginBottom: '4px',
+                  }}
+                >
+                  PRIVILEGE LEVEL / ROLE
+                </label>
                 <select
+                  id="edit-user-role"
                   style={{ ...inputStyle, cursor: 'pointer' }}
                   value={editForm.role}
                   onChange={(e) => setEditForm({ ...editForm, role: Number(e.target.value) as 1 | 2 })}
@@ -1005,42 +1563,115 @@ export default function AdminPanel() {
               </div>
 
               {/* Password Controls Divider */}
-              <div style={{ borderTop: '1px solid #3f4147', paddingTop: '12px', marginTop: '4px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span style={{ fontSize: '13px', fontWeight: 'bold', color: '#b5bac1' }}>Password Controls</span>
+              <div
+                style={{
+                  borderTop: '1px solid #3f4147',
+                  paddingTop: '12px',
+                  marginTop: '4px',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                }}
+              >
+                <span style={{ fontSize: '13px', fontWeight: 'bold', color: '#c7ccd4' }}>
+                  Password Controls
+                </span>
                 <button
                   type="button"
                   onClick={() => setShowPasswordReset(!showPasswordReset)}
-                  style={{ backgroundColor: 'transparent', border: '1px solid #f0b232', color: '#f0b232', padding: '5px 10px', borderRadius: '4px', fontSize: '12px', cursor: 'pointer', fontWeight: 'bold' }}
+                  style={{
+                    backgroundColor: 'transparent',
+                    border: '1px solid #f0b232',
+                    color: '#f0b232',
+                    padding: '5px 10px',
+                    borderRadius: '4px',
+                    fontSize: '12px',
+                    cursor: 'pointer',
+                    fontWeight: 'bold',
+                  }}
                 >
                   {showPasswordReset ? 'Hide Reset' : 'Reset Password'}
                 </button>
               </div>
 
               {passwordBanner && (
-                <div style={{ fontSize: '12px', color: passwordBanner.startsWith('Error') ? '#f23f43' : '#23a55a', backgroundColor: '#2b2d31', padding: '8px', borderRadius: '4px' }}>
+                <div
+                  style={{
+                    fontSize: '12px',
+                    color: passwordBanner.startsWith('Error') ? '#ff8a8d' : '#4ade80',
+                    backgroundColor: '#2b2d31',
+                    padding: '8px',
+                    borderRadius: '4px',
+                  }}
+                >
                   {passwordBanner}
                 </div>
               )}
 
               {showPasswordReset && (
-                <div style={{ backgroundColor: '#2b2d31', padding: '12px', borderRadius: '6px', border: '1px solid #3f4147', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                <div
+                  style={{
+                    backgroundColor: '#2b2d31',
+                    padding: '12px',
+                    borderRadius: '6px',
+                    border: '1px solid #3f4147',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '10px',
+                  }}
+                >
                   <div>
-                    <label style={{ fontSize: '11px', fontWeight: 'bold', color: '#b5bac1', display: 'block', marginBottom: '4px' }}>NEW PASSWORD</label>
+                    <label
+                      htmlFor="reset-new-password"
+                      style={{
+                        fontSize: '11px',
+                        fontWeight: 'bold',
+                        color: '#c7ccd4',
+                        display: 'block',
+                        marginBottom: '4px',
+                      }}
+                    >
+                      NEW PASSWORD
+                    </label>
                     <div style={{ display: 'flex', gap: '6px' }}>
                       <input
+                        id="reset-new-password"
                         type={showNewPassText ? 'text' : 'password'}
                         style={inputStyle}
                         value={newPassword}
                         onChange={(e) => setNewPassword(e.target.value)}
                       />
-                      <button type="button" onClick={() => setShowNewPassText(!showNewPassText)} style={{ backgroundColor: '#1e1f22', color: '#b5bac1', border: '1px solid #111214', borderRadius: '4px', padding: '0 10px', cursor: 'pointer' }}>
+                      <button
+                        type="button"
+                        onClick={() => setShowNewPassText(!showNewPassText)}
+                        style={{
+                          backgroundColor: '#1e1f22',
+                          color: '#c7ccd4',
+                          border: '1px solid #111214',
+                          borderRadius: '4px',
+                          padding: '0 10px',
+                          cursor: 'pointer',
+                        }}
+                      >
                         👁
                       </button>
                     </div>
                   </div>
                   <div>
-                    <label style={{ fontSize: '11px', fontWeight: 'bold', color: '#b5bac1', display: 'block', marginBottom: '4px' }}>CONFIRM NEW PASSWORD</label>
+                    <label
+                      htmlFor="reset-confirm-password"
+                      style={{
+                        fontSize: '11px',
+                        fontWeight: 'bold',
+                        color: '#c7ccd4',
+                        display: 'block',
+                        marginBottom: '4px',
+                      }}
+                    >
+                      CONFIRM NEW PASSWORD
+                    </label>
                     <input
+                      id="reset-confirm-password"
                       type={showNewPassText ? 'text' : 'password'}
                       style={inputStyle}
                       value={confirmNewPassword}
@@ -1051,7 +1682,16 @@ export default function AdminPanel() {
                     type="button"
                     onClick={handleConfirmPasswordReset}
                     disabled={resettingPassword}
-                    style={{ backgroundColor: '#f0b232', color: '#111214', border: 'none', padding: '8px', borderRadius: '4px', fontWeight: 'bold', fontSize: '12px', cursor: 'pointer' }}
+                    style={{
+                      backgroundColor: '#f0b232',
+                      color: '#111214',
+                      border: 'none',
+                      padding: '8px',
+                      borderRadius: '4px',
+                      fontWeight: 'bold',
+                      fontSize: '12px',
+                      cursor: 'pointer',
+                    }}
                   >
                     {resettingPassword ? 'Updating…' : 'Confirm Password Reset'}
                   </button>
@@ -1060,10 +1700,34 @@ export default function AdminPanel() {
             </div>
 
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '20px' }}>
-              <button onClick={() => setEditingUser(null)} disabled={savingUser || resettingPassword} style={{ backgroundColor: 'transparent', color: '#dbdee1', border: 'none', cursor: 'pointer', padding: '8px 14px' }}>
+              <button
+                type="button"
+                onClick={() => setEditingUser(null)}
+                disabled={savingUser || resettingPassword}
+                style={{
+                  backgroundColor: 'transparent',
+                  color: '#e6e8eb',
+                  border: 'none',
+                  cursor: 'pointer',
+                  padding: '8px 14px',
+                }}
+              >
                 Cancel
               </button>
-              <button onClick={handleSaveUserEdits} disabled={savingUser || resettingPassword} style={{ backgroundColor: '#5865F2', color: '#fff', border: 'none', padding: '8px 18px', borderRadius: '4px', fontWeight: 'bold', cursor: 'pointer' }}>
+              <button
+                type="button"
+                onClick={handleSaveUserEdits}
+                disabled={savingUser || resettingPassword}
+                style={{
+                  backgroundColor: '#5865F2',
+                  color: '#ffffff',
+                  border: 'none',
+                  padding: '8px 18px',
+                  borderRadius: '4px',
+                  fontWeight: 'bold',
+                  cursor: 'pointer',
+                }}
+              >
                 {savingUser ? 'Saving…' : 'Save Changes'}
               </button>
             </div>
@@ -1075,65 +1739,219 @@ export default function AdminPanel() {
       {/* MODAL: Add New Admin                                                  */}
       {/* ===================================================================== */}
       {showAddAdminModal && (
-        <div style={{ position: 'fixed', top: 0, left: 0, width: '100vw', height: '100vh', backgroundColor: 'rgba(0,0,0,0.75)', display: 'flex', justifyContent: 'center', alignItems: 'center', zIndex: 120 }}>
-          <div style={{ backgroundColor: '#313338', padding: '24px', borderRadius: '8px', width: '460px', maxHeight: '90vh', overflowY: 'auto', boxShadow: '0 12px 32px rgba(0,0,0,0.6)' }}>
-            <h3 style={{ color: '#f2f3f5', marginTop: 0, marginBottom: '16px' }}>🛡️ Add New Admin</h3>
+        <div
+          style={{
+            position: 'fixed',
+            top: 0,
+            left: 0,
+            width: '100vw',
+            height: '100vh',
+            backgroundColor: 'rgba(0,0,0,0.75)',
+            display: 'flex',
+            justifyContent: 'center',
+            alignItems: 'center',
+            zIndex: 120,
+          }}
+        >
+          <div
+            style={{
+              backgroundColor: '#313338',
+              padding: '24px',
+              borderRadius: '8px',
+              width: '460px',
+              maxHeight: '90vh',
+              overflowY: 'auto',
+              boxShadow: '0 12px 32px rgba(0,0,0,0.6)',
+            }}
+          >
+            <h3 style={{ color: '#f2f3f5', marginTop: 0, marginBottom: '16px' }}>
+              🛡️ Add New Admin
+            </h3>
 
-            {addAdminError && <div style={{ color: '#f23f43', fontSize: '13px', marginBottom: '12px' }}>{addAdminError}</div>}
+            {addAdminError && (
+              <div style={{ color: '#ff8a8d', fontSize: '13px', marginBottom: '12px' }}>
+                {addAdminError}
+              </div>
+            )}
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
               <div>
-                <label style={{ fontSize: '11px', fontWeight: 'bold', color: '#b5bac1', display: 'block', marginBottom: '4px' }}>USERNAME</label>
-                <input style={inputStyle} value={newAdminForm.username} onChange={(e) => setNewAdminForm({ ...newAdminForm, username: e.target.value })} />
+                <label
+                  htmlFor="new-admin-username"
+                  style={{
+                    fontSize: '11px',
+                    fontWeight: 'bold',
+                    color: '#c7ccd4',
+                    display: 'block',
+                    marginBottom: '4px',
+                  }}
+                >
+                  USERNAME
+                </label>
+                <input
+                  id="new-admin-username"
+                  style={inputStyle}
+                  value={newAdminForm.username}
+                  onChange={(e) => setNewAdminForm({ ...newAdminForm, username: e.target.value })}
+                />
               </div>
 
               <div style={{ display: 'flex', gap: '10px' }}>
                 <div style={{ flex: 1 }}>
-                  <label style={{ fontSize: '11px', fontWeight: 'bold', color: '#b5bac1', display: 'block', marginBottom: '4px' }}>FIRST NAME</label>
-                  <input style={inputStyle} value={newAdminForm.firstName} onChange={(e) => setNewAdminForm({ ...newAdminForm, firstName: e.target.value })} />
+                  <label
+                    htmlFor="new-admin-firstname"
+                    style={{
+                      fontSize: '11px',
+                      fontWeight: 'bold',
+                      color: '#c7ccd4',
+                      display: 'block',
+                      marginBottom: '4px',
+                    }}
+                  >
+                    FIRST NAME
+                  </label>
+                  <input
+                    id="new-admin-firstname"
+                    style={inputStyle}
+                    value={newAdminForm.firstName}
+                    onChange={(e) => setNewAdminForm({ ...newAdminForm, firstName: e.target.value })}
+                  />
                 </div>
                 <div style={{ flex: 1 }}>
-                  <label style={{ fontSize: '11px', fontWeight: 'bold', color: '#b5bac1', display: 'block', marginBottom: '4px' }}>LAST NAME</label>
-                  <input style={inputStyle} value={newAdminForm.lastName} onChange={(e) => setNewAdminForm({ ...newAdminForm, lastName: e.target.value })} />
+                  <label
+                    htmlFor="new-admin-lastname"
+                    style={{
+                      fontSize: '11px',
+                      fontWeight: 'bold',
+                      color: '#c7ccd4',
+                      display: 'block',
+                      marginBottom: '4px',
+                    }}
+                  >
+                    LAST NAME
+                  </label>
+                  <input
+                    id="new-admin-lastname"
+                    style={inputStyle}
+                    value={newAdminForm.lastName}
+                    onChange={(e) => setNewAdminForm({ ...newAdminForm, lastName: e.target.value })}
+                  />
                 </div>
               </div>
 
               <div>
-                <label style={{ fontSize: '11px', fontWeight: 'bold', color: '#b5bac1', display: 'block', marginBottom: '4px' }}>EMAIL ADDRESS</label>
-                <input style={inputStyle} value={newAdminForm.email} onChange={(e) => setNewAdminForm({ ...newAdminForm, email: e.target.value })} />
+                <label
+                  htmlFor="new-admin-email"
+                  style={{
+                    fontSize: '11px',
+                    fontWeight: 'bold',
+                    color: '#c7ccd4',
+                    display: 'block',
+                    marginBottom: '4px',
+                  }}
+                >
+                  EMAIL ADDRESS
+                </label>
+                <input
+                  id="new-admin-email"
+                  style={inputStyle}
+                  value={newAdminForm.email}
+                  onChange={(e) => setNewAdminForm({ ...newAdminForm, email: e.target.value })}
+                />
               </div>
 
               <div>
-                <label style={{ fontSize: '11px', fontWeight: 'bold', color: '#b5bac1', display: 'block', marginBottom: '4px' }}>PASSWORD</label>
+                <label
+                  htmlFor="new-admin-password"
+                  style={{
+                    fontSize: '11px',
+                    fontWeight: 'bold',
+                    color: '#c7ccd4',
+                    display: 'block',
+                    marginBottom: '4px',
+                  }}
+                >
+                  PASSWORD
+                </label>
                 <div style={{ display: 'flex', gap: '6px' }}>
                   <input
+                    id="new-admin-password"
                     type={showAddPassText ? 'text' : 'password'}
                     style={inputStyle}
                     value={newAdminForm.password}
                     onChange={(e) => setNewAdminForm({ ...newAdminForm, password: e.target.value })}
                   />
-                  <button type="button" onClick={() => setShowAddPassText(!showAddPassText)} style={{ backgroundColor: '#1e1f22', color: '#b5bac1', border: '1px solid #111214', borderRadius: '4px', padding: '0 10px', cursor: 'pointer' }}>
+                  <button
+                    type="button"
+                    onClick={() => setShowAddPassText(!showAddPassText)}
+                    style={{
+                      backgroundColor: '#1e1f22',
+                      color: '#c7ccd4',
+                      border: '1px solid #111214',
+                      borderRadius: '4px',
+                      padding: '0 10px',
+                      cursor: 'pointer',
+                    }}
+                  >
                     👁
                   </button>
                 </div>
               </div>
 
               <div>
-                <label style={{ fontSize: '11px', fontWeight: 'bold', color: '#b5bac1', display: 'block', marginBottom: '4px' }}>CONFIRM PASSWORD</label>
+                <label
+                  htmlFor="new-admin-confirm-password"
+                  style={{
+                    fontSize: '11px',
+                    fontWeight: 'bold',
+                    color: '#c7ccd4',
+                    display: 'block',
+                    marginBottom: '4px',
+                  }}
+                >
+                  CONFIRM PASSWORD
+                </label>
                 <input
+                  id="new-admin-confirm-password"
                   type={showAddPassText ? 'text' : 'password'}
                   style={inputStyle}
                   value={newAdminForm.confirmPassword}
-                  onChange={(e) => setNewAdminForm({ ...newAdminForm, confirmPassword: e.target.value })}
+                  onChange={(e) =>
+                    setNewAdminForm({ ...newAdminForm, confirmPassword: e.target.value })
+                  }
                 />
               </div>
             </div>
 
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '20px' }}>
-              <button onClick={() => setShowAddAdminModal(false)} disabled={creatingAdmin} style={{ backgroundColor: 'transparent', color: '#dbdee1', border: 'none', cursor: 'pointer', padding: '8px 14px' }}>
+              <button
+                type="button"
+                onClick={() => setShowAddAdminModal(false)}
+                disabled={creatingAdmin}
+                style={{
+                  backgroundColor: 'transparent',
+                  color: '#e6e8eb',
+                  border: 'none',
+                  cursor: 'pointer',
+                  padding: '8px 14px',
+                }}
+              >
                 Cancel
               </button>
-              <button onClick={handleCreateAdmin} disabled={creatingAdmin} style={{ backgroundColor: '#23a55a', color: '#fff', border: 'none', padding: '8px 18px', borderRadius: '4px', fontWeight: 'bold', cursor: 'pointer' }}>
+              <button
+                type="button"
+                onClick={handleCreateAdmin}
+                disabled={creatingAdmin}
+                style={{
+                  backgroundColor: '#1b7f44',
+                  color: '#ffffff',
+                  border: 'none',
+                  padding: '8px 18px',
+                  borderRadius: '4px',
+                  fontWeight: 'bold',
+                  cursor: 'pointer',
+                }}
+              >
                 {creatingAdmin ? 'Creating…' : 'Create Admin'}
               </button>
             </div>

@@ -1,7 +1,6 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, Suspense } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { io, type Socket } from 'socket.io-client';
-import AdminPanel from './AdminPanel';
 import { api } from './api';
 import {
   deleteUserPasskey,
@@ -10,6 +9,8 @@ import {
   registerPasskeyWithFingerprint,
 } from './passkeys';
 import type { StoredPasskey } from './passkeys';
+
+const AdminPanel = React.lazy(() => import('./AdminPanel'));
 
 // TypeScript Interfaces for strict type safety
 interface Message {
@@ -183,7 +184,6 @@ export default function Dashboard() {
   const navigate = useNavigate();
   const [activeTab, setActiveTab] = useState<'online' | 'all' | 'requests'>('online');
 
-  // Admin Mode State dynamically set based on user status (status 2 = admin)
   const [isAdmin, setIsAdmin] = useState(false);
   const [currentUser, setCurrentUser] = useState<CurrentUser | null>(null);
   const socketRef = useRef<Socket | null>(null);
@@ -207,14 +207,10 @@ export default function Dashboard() {
     }
   }, []);
 
-  // Navigation State (supports 'admin' view mode)
   const [currentView, setCurrentView] = useState<CurrentViewState>({ type: 'friends' });
-
-  // Sidebar Collapse States
   const [leftSidebarExpanded, setLeftSidebarExpanded] = useState(true);
   const [rightSidebarExpanded, setRightSidebarExpanded] = useState(true);
 
-  // Modals state
   const [showAddFriendModal, setShowAddFriendModal] = useState(false);
   const [friendRequestSubmitting, setFriendRequestSubmitting] = useState(false);
   const [friendRequestMessage, setFriendRequestMessage] = useState('');
@@ -236,10 +232,8 @@ export default function Dashboard() {
   const [viewProfileUser, setViewProfileUser] = useState<FriendItem | null>(null);
   const [activeMenuFriendId, setActiveMenuFriendId] = useState<number | string | null>(null);
 
-  // Settings Field Privacy Toggles
   const [showEmail, setShowEmail] = useState(false);
 
-  // Passkeys State
   const [passkeys, setPasskeys] = useState<StoredPasskey[]>([]);
   const [passkeyPassword, setPasskeyPassword] = useState('');
   const [passkeyStatus, setPasskeyStatus] = useState('');
@@ -254,7 +248,6 @@ export default function Dashboard() {
     }
   }, [showSettingsModal]);
 
-  // Search & Inputs
   const [searchQuery, setSearchQuery] = useState('');
   const [friendInput, setFriendInput] = useState('');
   const [groupInput, setGroupInput] = useState('');
@@ -266,7 +259,6 @@ export default function Dashboard() {
   const [messageInput, setMessageInput] = useState('');
   const [sendMessageError, setSendMessageError] = useState('');
 
-  // Password & Profile edit state
   const [oldPassword, setOldPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -362,7 +354,6 @@ export default function Dashboard() {
     [computeOnlineStatus]
   );
 
-  // Sync friend online/offline status whenever onlineUserIds updates
   useEffect(() => {
     setFriends((prev) =>
       prev.map((f) => ({
@@ -875,12 +866,10 @@ export default function Dashboard() {
   const activeConversationIdRef = useRef(activeConversationId);
   activeConversationIdRef.current = activeConversationId;
 
-  // Auto-scroll message feed when new messages arrive
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [liveMessages.length, activeConversationId]);
 
-  // Real-time Socket.IO connection & event handlers
   useEffect(() => {
     const token = localStorage.getItem('token');
     if (!token || !currentUser?._id) return;
@@ -1093,7 +1082,6 @@ export default function Dashboard() {
     };
   }, [currentUser?._id, finishGroupAction]);
 
-  // Fallback unread sync when conversation list changes
   useEffect(() => {
     if (!currentUser?._id || conversationRecords.length === 0) return;
 
@@ -1157,7 +1145,6 @@ export default function Dashboard() {
     };
   }, [conversationRecords, currentUser?._id, activeConversationId]);
 
-  // Helper renderer for avatars
   const renderAvatar = (
     item: { avatarUrl?: string; avatarText: string; color: string },
     size: number = 32
@@ -1229,15 +1216,12 @@ export default function Dashboard() {
     .charAt(0)
     .toUpperCase();
 
-  // Direct Messages list always shows all search-matched friends regardless of online status
   const dmSidebarFriends = friends.filter((f) =>
     f.name.toLowerCase().includes(searchQuery.toLowerCase())
   );
 
-  // Online friends list for 'Online' tab & right-side Active Friends bar
   const onlineFriends = friends.filter((f) => f.status === 'Online');
 
-  // Friends center view list
   const visibleFriends =
     activeTab === 'online'
       ? onlineFriends.filter((f) => f.name.toLowerCase().includes(searchQuery.toLowerCase()))
@@ -1370,7 +1354,6 @@ export default function Dashboard() {
     }
   };
 
-  // Send message handler integrated with API & fallback state
   const handleSendMessage = async (e: React.FormEvent) => {
     e.preventDefault();
     setSendMessageError('');
@@ -1419,7 +1402,6 @@ export default function Dashboard() {
       }
     }
 
-    // Fallback local UI state update
     if (currentView.type === 'dm') {
       const targetId = currentView.data.id;
       const newMsg: Message = {
@@ -1481,7 +1463,7 @@ export default function Dashboard() {
         width: '100vw',
         backgroundColor: '#313338',
         fontFamily: '"gg sans", "Noto Sans", "Helvetica Neue", Helvetica, Arial, sans-serif',
-        color: '#dbdee1',
+        color: '#e6e8eb',
         overflow: 'hidden',
         boxSizing: 'border-box',
         margin: 0,
@@ -1504,7 +1486,6 @@ export default function Dashboard() {
           boxSizing: 'border-box',
         }}
       >
-        {/* Toggle Expand / Collapse Button */}
         <div
           onClick={() => setLeftSidebarExpanded(!leftSidebarExpanded)}
           style={{
@@ -1515,7 +1496,7 @@ export default function Dashboard() {
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            color: '#b5bac1',
+            color: '#c7ccd4',
             cursor: 'pointer',
             fontSize: '12px',
             marginBottom: '4px',
@@ -1526,7 +1507,6 @@ export default function Dashboard() {
           {leftSidebarExpanded ? '◄ Collapse' : '►'}
         </div>
 
-        {/* Home / Direct Messages Button */}
         <div
           onClick={() => {
             setLiveMessages([]);
@@ -1583,7 +1563,6 @@ export default function Dashboard() {
 
         <div style={{ width: '100%', height: '2px', backgroundColor: '#35363c', margin: '4px 0' }} />
 
-        {/* Group Chats List */}
         <div style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: '6px' }}>
           {groupChats.map((group) => {
             const isSelected = currentView.type === 'group' && currentView.data?.id === group.id;
@@ -1682,7 +1661,6 @@ export default function Dashboard() {
 
         <div style={{ width: '100%', height: '2px', backgroundColor: '#35363c', margin: '4px 0' }} />
 
-        {/* Plus Icon to Create Group Chat */}
         <div
           onClick={() => void openCreateGroupModal()}
           style={{
@@ -1695,7 +1673,7 @@ export default function Dashboard() {
             borderRadius: '8px',
             cursor: 'pointer',
             boxSizing: 'border-box',
-            border: '1px dashed #5865F2',
+            border: '1px dashed #7983f5',
           }}
           title="Create Group Chat"
         >
@@ -1709,7 +1687,7 @@ export default function Dashboard() {
               alignItems: 'center',
               justifyContent: 'center',
               marginLeft: '5px',
-              color: '#5865F2',
+              color: '#8c96ff',
               fontWeight: 'bold',
               fontSize: '18px',
               flexShrink: 0,
@@ -1720,7 +1698,7 @@ export default function Dashboard() {
           {leftSidebarExpanded && (
             <span
               style={{
-                color: '#5865F2',
+                color: '#8c96ff',
                 fontWeight: 'bold',
                 fontSize: '13px',
                 whiteSpace: 'nowrap',
@@ -1746,7 +1724,6 @@ export default function Dashboard() {
           minHeight: 0,
         }}
       >
-        {/* Top Header / Search */}
         <div
           style={{
             height: '48px',
@@ -1792,7 +1769,6 @@ export default function Dashboard() {
           )}
         </div>
 
-        {/* Sidebar Content Switcher */}
         <div style={{ padding: '12px 8px', flex: 1, minHeight: 0, overflowY: 'auto' }}>
           {currentView.type === 'group' ? (
             <div>
@@ -1800,7 +1776,7 @@ export default function Dashboard() {
                 style={{
                   fontSize: '12px',
                   fontWeight: 'bold',
-                  color: '#949ba4',
+                  color: '#b5bac1',
                   marginBottom: '8px',
                   paddingLeft: '8px',
                   textTransform: 'uppercase',
@@ -1818,7 +1794,7 @@ export default function Dashboard() {
                     style={{
                       padding: '8px 10px',
                       backgroundColor: isActive ? '#404249' : 'transparent',
-                      color: isActive ? '#f2f3f5' : '#949ba4',
+                      color: isActive ? '#f2f3f5' : '#b5bac1',
                       borderRadius: '4px',
                       cursor: 'pointer',
                       fontSize: '14px',
@@ -1838,7 +1814,7 @@ export default function Dashboard() {
                 style={{
                   fontSize: '12px',
                   fontWeight: 'bold',
-                  color: '#949ba4',
+                  color: '#b5bac1',
                   margin: '18px 0 8px',
                   paddingLeft: '8px',
                   textTransform: 'uppercase',
@@ -1851,7 +1827,7 @@ export default function Dashboard() {
                   key={member._id}
                   style={{
                     padding: '7px 10px',
-                    color: '#dbdee1',
+                    color: '#e6e8eb',
                     fontSize: '13px',
                     whiteSpace: 'nowrap',
                     overflow: 'hidden',
@@ -1891,7 +1867,7 @@ export default function Dashboard() {
                         width: '100%',
                         backgroundColor: 'transparent',
                         border: '1px solid #f23f43',
-                        color: '#f23f43',
+                        color: '#ff6b6e',
                         borderRadius: '4px',
                         padding: '7px 10px',
                         cursor: 'pointer',
@@ -1907,8 +1883,8 @@ export default function Dashboard() {
                       style={{
                         width: '100%',
                         backgroundColor: 'transparent',
-                        border: '1px solid #949ba4',
-                        color: '#dbdee1',
+                        border: '1px solid #b5bac1',
+                        color: '#e6e8eb',
                         borderRadius: '4px',
                         padding: '7px 10px',
                         cursor: groupActionLoading ? 'wait' : 'pointer',
@@ -1918,7 +1894,7 @@ export default function Dashboard() {
                     </button>
                   )}
                   {groupActionMessage && (
-                    <div style={{ color: '#f23f43', fontSize: '12px', marginTop: '8px' }}>
+                    <div style={{ color: '#ff6b6e', fontSize: '12px', marginTop: '8px' }}>
                       {groupActionMessage}
                     </div>
                   )}
@@ -1947,7 +1923,6 @@ export default function Dashboard() {
                 👥 Friends
               </div>
 
-              {/* Admin Panel Nav Button */}
               {isAdmin && (
                 <div
                   onClick={() => {
@@ -1957,10 +1932,9 @@ export default function Dashboard() {
                   }}
                   style={{
                     padding: '10px 12px',
-                    backgroundColor:
-                      currentView.type === 'admin' ? '#f23f43' : 'rgba(242, 63, 67, 0.12)',
-                    color: currentView.type === 'admin' ? '#ffffff' : '#f23f43',
-                    border: '1px solid rgba(242, 63, 67, 0.35)',
+                    backgroundColor: currentView.type === 'admin' ? '#c92a2e' : 'rgba(242, 63, 67, 0.24)',
+                    color: currentView.type === 'admin' ? '#ffffff' : '#ff8a8d',
+                    border: '1px solid rgba(255, 138, 141, 0.45)',
                     borderRadius: '4px',
                     cursor: 'pointer',
                     fontSize: '14px',
@@ -1976,7 +1950,7 @@ export default function Dashboard() {
                 style={{
                   fontSize: '12px',
                   fontWeight: 'bold',
-                  color: '#949ba4',
+                  color: '#b5bac1',
                   marginBottom: '8px',
                   paddingLeft: '8px',
                   textTransform: 'uppercase',
@@ -1985,10 +1959,9 @@ export default function Dashboard() {
                 Direct Messages
               </div>
 
-              {/* Always shows all search-matched friends regardless of online/offline status */}
               {dmSidebarFriends.map((f) => {
                 const isOnline = f.status === 'Online';
-                const dotColor = f.isBlocked ? '#f23f43' : isOnline ? '#23a55a' : '#80848e';
+                const dotColor = f.isBlocked ? '#f23f43' : isOnline ? '#23a55a' : '#949ba4';
 
                 return (
                   <div
@@ -2036,7 +2009,7 @@ export default function Dashboard() {
                         <span
                           style={{
                             fontSize: '14px',
-                            color: f.isBlocked ? '#949ba4' : '#dbdee1',
+                            color: f.isBlocked ? '#b5bac1' : '#e6e8eb',
                             fontWeight: '500',
                             whiteSpace: 'nowrap',
                             overflow: 'hidden',
@@ -2048,7 +2021,7 @@ export default function Dashboard() {
                           {f.name}
                         </span>
                         {f.isBlocked && (
-                          <div style={{ fontSize: '10px', color: '#f23f43' }}>Blocked</div>
+                          <div style={{ fontSize: '11px', color: '#ff6b6e' }}>Blocked</div>
                         )}
                       </div>
                       {isFriendConversationUnread(f.id) && (
@@ -2117,10 +2090,10 @@ export default function Dashboard() {
               <div style={{ fontSize: '14px', fontWeight: 'bold', color: '#f2f3f5', lineHeight: '18px' }}>
                 {userDisplayName}
               </div>
-              <div style={{ fontSize: '12px', color: '#949ba4', lineHeight: '14px' }}>Online</div>
+              <div style={{ fontSize: '12px', color: '#b5bac1', lineHeight: '14px' }}>Online</div>
             </div>
           </div>
-          <div style={{ display: 'flex', gap: '4px', color: '#b5bac1' }}>
+          <div style={{ display: 'flex', gap: '4px', color: '#c7ccd4' }}>
             <span
               onClick={() => setShowSettingsModal(true)}
               style={{ cursor: 'pointer', padding: '6px', borderRadius: '4px' }}
@@ -2178,7 +2151,7 @@ export default function Dashboard() {
                   onClick={() => setActiveTab('online')}
                   style={{
                     cursor: 'pointer',
-                    color: activeTab === 'online' ? '#f2f3f5' : '#949ba4',
+                    color: activeTab === 'online' ? '#f2f3f5' : '#b5bac1',
                     backgroundColor: activeTab === 'online' ? '#3f4147' : 'transparent',
                     padding: '4px 8px',
                     borderRadius: '4px',
@@ -2190,7 +2163,7 @@ export default function Dashboard() {
                   onClick={() => setActiveTab('all')}
                   style={{
                     cursor: 'pointer',
-                    color: activeTab === 'all' ? '#f2f3f5' : '#949ba4',
+                    color: activeTab === 'all' ? '#f2f3f5' : '#b5bac1',
                     backgroundColor: activeTab === 'all' ? '#3f4147' : 'transparent',
                     padding: '4px 8px',
                     borderRadius: '4px',
@@ -2205,7 +2178,7 @@ export default function Dashboard() {
                   }}
                   style={{
                     cursor: 'pointer',
-                    color: activeTab === 'requests' ? '#f2f3f5' : '#949ba4',
+                    color: activeTab === 'requests' ? '#f2f3f5' : '#b5bac1',
                     backgroundColor: activeTab === 'requests' ? '#3f4147' : 'transparent',
                     padding: '4px 8px',
                     borderRadius: '4px',
@@ -2264,7 +2237,7 @@ export default function Dashboard() {
               <span>🛡️ Admin Dashboard</span>
               <span
                 style={{
-                  backgroundColor: '#f23f43',
+                  backgroundColor: '#c92a2e',
                   color: '#fff',
                   fontSize: '11px',
                   padding: '2px 8px',
@@ -2281,7 +2254,7 @@ export default function Dashboard() {
             <div style={{ fontWeight: 'bold', color: '#f2f3f5', fontSize: '15px' }}>
               💬 @{currentView.data.name}{' '}
               {currentView.data.isBlocked && (
-                <span style={{ color: '#f23f43', fontSize: '12px' }}>(Blocked)</span>
+                <span style={{ color: '#ff6b6e', fontSize: '12px' }}>(Blocked)</span>
               )}
             </div>
           )}
@@ -2292,7 +2265,6 @@ export default function Dashboard() {
             </div>
           )}
 
-          {/* Top Right Logout Button */}
           <button
             onClick={async () => {
               if (socketRef.current) {
@@ -2310,8 +2282,9 @@ export default function Dashboard() {
               }
             }}
             style={{
-              backgroundColor: '#f23f43',
-              color: 'white',
+              backgroundColor: '#c92a2e',
+              color: '#ffffff',
+              outlineColor: '#ffffff',
               border: 'none',
               padding: '6px 12px',
               borderRadius: '4px',
@@ -2325,7 +2298,17 @@ export default function Dashboard() {
         </div>
 
         {/* Main Workspace Area */}
-        {currentView.type === 'admin' && isAdmin && <AdminPanel />}
+        {currentView.type === 'admin' && isAdmin && (
+          <Suspense
+            fallback={
+              <div style={{ padding: '24px', color: '#b5bac1', fontSize: '14px' }}>
+                Loading Admin Panel…
+              </div>
+            }
+          >
+            <AdminPanel />
+          </Suspense>
+        )}
 
         {currentView.type === 'friends' && (
           <div style={{ flex: 1, minHeight: 0, padding: '24px', overflowY: 'auto' }}>
@@ -2335,7 +2318,7 @@ export default function Dashboard() {
                   style={{
                     fontSize: '12px',
                     fontWeight: 'bold',
-                    color: '#949ba4',
+                    color: '#b5bac1',
                     marginBottom: '16px',
                     textTransform: 'uppercase',
                   }}
@@ -2345,7 +2328,7 @@ export default function Dashboard() {
                 {friendActionMessage && (
                   <div
                     style={{
-                      color: friendActionHasError ? '#f23f43' : '#23a55a',
+                      color: friendActionHasError ? '#ff6b6e' : '#3ba55d',
                       fontSize: '13px',
                       marginBottom: '16px',
                     }}
@@ -2359,7 +2342,7 @@ export default function Dashboard() {
                     style={{
                       fontSize: '12px',
                       fontWeight: 'bold',
-                      color: '#949ba4',
+                      color: '#b5bac1',
                       marginBottom: '10px',
                       textTransform: 'uppercase',
                     }}
@@ -2369,7 +2352,7 @@ export default function Dashboard() {
                   {incomingFriendRequests.length === 0 ? (
                     <div
                       style={{
-                        color: '#949ba4',
+                        color: '#b5bac1',
                         padding: '16px',
                         backgroundColor: '#2b2d31',
                         border: '1px solid #3f4147',
@@ -2445,7 +2428,7 @@ export default function Dashboard() {
                               }
                               style={{
                                 backgroundColor: 'transparent',
-                                color: '#f23f43',
+                                color: '#ff6b6e',
                                 border: '1px solid #f23f43',
                                 padding: '7px 11px',
                                 borderRadius: '4px',
@@ -2470,7 +2453,7 @@ export default function Dashboard() {
                     style={{
                       fontSize: '12px',
                       fontWeight: 'bold',
-                      color: '#949ba4',
+                      color: '#b5bac1',
                       marginBottom: '10px',
                       textTransform: 'uppercase',
                     }}
@@ -2480,7 +2463,7 @@ export default function Dashboard() {
                   {outgoingFriendRequests.length === 0 ? (
                     <div
                       style={{
-                        color: '#949ba4',
+                        color: '#b5bac1',
                         padding: '16px',
                         backgroundColor: '#2b2d31',
                         border: '1px solid #3f4147',
@@ -2518,7 +2501,7 @@ export default function Dashboard() {
                               >
                                 {request.name}
                               </div>
-                              <div style={{ color: '#949ba4', fontSize: '12px' }}>
+                              <div style={{ color: '#b5bac1', fontSize: '12px' }}>
                                 Request pending
                               </div>
                             </div>
@@ -2535,8 +2518,8 @@ export default function Dashboard() {
                             }
                             style={{
                               backgroundColor: 'transparent',
-                              color: '#b5bac1',
-                              border: '1px solid #4b4d52',
+                              color: '#c7ccd4',
+                              border: '1px solid #5c6068',
                               padding: '7px 11px',
                               borderRadius: '4px',
                               fontWeight: 'bold',
@@ -2561,7 +2544,7 @@ export default function Dashboard() {
                   style={{
                     fontSize: '12px',
                     fontWeight: 'bold',
-                    color: '#949ba4',
+                    color: '#b5bac1',
                     marginBottom: '16px',
                     textTransform: 'uppercase',
                   }}
@@ -2573,7 +2556,7 @@ export default function Dashboard() {
                 {friendActionMessage && (
                   <div
                     style={{
-                      color: friendActionHasError ? '#f23f43' : '#23a55a',
+                      color: friendActionHasError ? '#ff6b6e' : '#3ba55d',
                       fontSize: '13px',
                       marginBottom: '16px',
                     }}
@@ -2584,7 +2567,7 @@ export default function Dashboard() {
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                   {visibleFriends.map((f) => {
                     const isOnline = f.status === 'Online';
-                    const dotColor = f.isBlocked ? '#f23f43' : isOnline ? '#23a55a' : '#80848e';
+                    const dotColor = f.isBlocked ? '#f23f43' : isOnline ? '#23a55a' : '#949ba4';
                     const statusLabel = f.isBlocked
                       ? 'Blocked User'
                       : isOnline
@@ -2604,7 +2587,6 @@ export default function Dashboard() {
                           borderRadius: '8px',
                         }}
                       >
-                        {/* Left Side */}
                         <div
                           style={{
                             display: 'flex',
@@ -2661,7 +2643,7 @@ export default function Dashboard() {
                             <div
                               style={{
                                 fontSize: '13px',
-                                color: f.isBlocked ? '#f23f43' : isOnline ? '#b5bac1' : '#949ba4',
+                                color: f.isBlocked ? '#ff6b6e' : '#b5bac1',
                                 marginTop: '2px',
                                 lineHeight: '1.2',
                               }}
@@ -2671,7 +2653,6 @@ export default function Dashboard() {
                           </div>
                         </div>
 
-                        {/* Right Side Action Buttons */}
                         <div
                           style={{
                             display: 'flex',
@@ -2691,7 +2672,7 @@ export default function Dashboard() {
                               alignItems: 'center',
                               justifyContent: 'center',
                               cursor: 'pointer',
-                              color: '#dbdee1',
+                              color: '#e6e8eb',
                             }}
                             title="Send Message"
                           >
@@ -2710,14 +2691,13 @@ export default function Dashboard() {
                               alignItems: 'center',
                               justifyContent: 'center',
                               cursor: 'pointer',
-                              color: '#dbdee1',
+                              color: '#e6e8eb',
                             }}
                             title="More Options"
                           >
                             ⋮
                           </div>
 
-                          {/* Three Dots Popup Menu */}
                           {activeMenuFriendId === f.id && (
                             <div
                               style={{
@@ -2741,7 +2721,7 @@ export default function Dashboard() {
                                 }}
                                 style={{
                                   padding: '8px',
-                                  color: '#f23f43',
+                                  color: '#ff6b6e',
                                   fontSize: '13px',
                                   borderRadius: '4px',
                                   cursor: 'pointer',
@@ -2798,7 +2778,7 @@ export default function Dashboard() {
                                 }}
                                 style={{
                                   padding: '8px',
-                                  color: '#dbdee1',
+                                  color: '#e6e8eb',
                                   fontSize: '13px',
                                   borderRadius: '4px',
                                   cursor: 'pointer',
@@ -2814,7 +2794,7 @@ export default function Dashboard() {
                                 }}
                                 style={{
                                   padding: '8px',
-                                  color: '#dbdee1',
+                                  color: '#e6e8eb',
                                   fontSize: '13px',
                                   borderRadius: '4px',
                                   cursor: 'pointer',
@@ -2845,7 +2825,6 @@ export default function Dashboard() {
               backgroundColor: '#313338',
             }}
           >
-            {/* Scrollable Messages Feed */}
             <div
               style={{
                 flex: 1,
@@ -2864,7 +2843,7 @@ export default function Dashboard() {
                     border: '1px solid #f23f43',
                     padding: '12px',
                     borderRadius: '8px',
-                    color: '#f23f43',
+                    color: '#ff6b6e',
                     textAlign: 'center',
                     marginBottom: '10px',
                     flexShrink: 0,
@@ -2887,7 +2866,7 @@ export default function Dashboard() {
 
                 if (activeMessages.length === 0) {
                   return (
-                    <div style={{ color: '#949ba4', textAlign: 'center', marginTop: '40px' }}>
+                    <div style={{ color: '#b5bac1', textAlign: 'center', marginTop: '40px' }}>
                       This is the beginning of your chat history.
                     </div>
                   );
@@ -2939,7 +2918,7 @@ export default function Dashboard() {
                             <span style={{ fontWeight: 'bold', color: '#f2f3f5' }}>
                               {m.sender || 'User'}
                             </span>
-                            <span style={{ fontSize: '12px', color: '#949ba4' }}>
+                            <span style={{ fontSize: '12px', color: '#b5bac1' }}>
                               {m.createdAt
                                 ? new Date(m.createdAt).toLocaleTimeString([], {
                                     hour: '2-digit',
@@ -2950,7 +2929,7 @@ export default function Dashboard() {
                           </div>
                           <div
                             style={{
-                              color: isRemoved ? '#f23f43' : '#dbdee1',
+                              color: isRemoved ? '#ff6b6e' : '#e6e8eb',
                               fontSize: '14px',
                               marginTop: '4px',
                               wordBreak: 'break-word',
@@ -2982,8 +2961,8 @@ export default function Dashboard() {
                             }}
                             style={{
                               background: 'transparent',
-                              border: '1px solid #3f4147',
-                              color: '#b5bac1',
+                              border: '1px solid #52555e',
+                              color: '#c7ccd4',
                               borderRadius: '4px',
                               padding: '4px 8px',
                               cursor: 'pointer',
@@ -2999,7 +2978,7 @@ export default function Dashboard() {
                               style={{
                                 background: 'transparent',
                                 border: '1px solid #f23f43',
-                                color: '#f23f43',
+                                color: '#ff6b6e',
                                 borderRadius: '4px',
                                 padding: '4px 8px',
                                 cursor: 'pointer',
@@ -3022,7 +3001,7 @@ export default function Dashboard() {
             {/* Message Input Box */}
             <div style={{ padding: '16px 20px', borderTop: '1px solid #26272b', flexShrink: 0 }}>
               {sendMessageError && (
-                <div style={{ color: '#f23f43', fontSize: '12px', marginBottom: '8px' }}>
+                <div style={{ color: '#ff6b6e', fontSize: '12px', marginBottom: '8px' }}>
                   {sendMessageError}
                 </div>
               )}
@@ -3094,7 +3073,7 @@ export default function Dashboard() {
         )}
       </div>
 
-      {/* 4. Right-Side Collapsible Active Friends Panel (Online/Active Friends Only) */}
+      {/* 4. Right-Side Collapsible Active Friends Panel */}
       <div
         style={{
           width: rightSidebarExpanded ? '320px' : '56px',
@@ -3111,7 +3090,6 @@ export default function Dashboard() {
           minHeight: 0,
         }}
       >
-        {/* Toggle Expand / Collapse Button */}
         <div
           style={{
             display: 'flex',
@@ -3144,7 +3122,7 @@ export default function Dashboard() {
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
-              color: '#b5bac1',
+              color: '#c7ccd4',
               cursor: 'pointer',
               fontSize: '12px',
               flexShrink: 0,
@@ -3167,7 +3145,7 @@ export default function Dashboard() {
             }}
           >
             {onlineFriends.length === 0 ? (
-              <div style={{ color: '#949ba4', fontSize: '13px' }}>No friends online right now.</div>
+              <div style={{ color: '#b5bac1', fontSize: '13px' }}>No friends online right now.</div>
             ) : (
               onlineFriends.map((f) => (
                 <div
@@ -3224,7 +3202,7 @@ export default function Dashboard() {
                       <div
                         style={{
                           fontSize: '12px',
-                          color: f.isBlocked ? '#f23f43' : '#b5bac1',
+                          color: f.isBlocked ? '#ff6b6e' : '#c7ccd4',
                           marginTop: '2px',
                           lineHeight: '1.2',
                         }}
@@ -3277,7 +3255,6 @@ export default function Dashboard() {
 
       {/* --- MODALS --- */}
 
-      {/* Add Friend Popup Modal */}
       {showAddFriendModal && (
         <div
           style={{
@@ -3303,7 +3280,7 @@ export default function Dashboard() {
             }}
           >
             <h3 style={{ color: '#f2f3f5', marginBottom: '8px' }}>Add Friend</h3>
-            <p style={{ color: '#949ba4', fontSize: '14px', marginBottom: '16px' }}>
+            <p style={{ color: '#b5bac1', fontSize: '14px', marginBottom: '16px' }}>
               You can add friends with their exact Harmony username.
             </p>
             <input
@@ -3330,8 +3307,8 @@ export default function Dashboard() {
               <p
                 style={{
                   color: friendRequestMessage.startsWith('Friend request sent')
-                    ? '#23a55a'
-                    : '#f23f43',
+                    ? '#3ba55d'
+                    : '#ff6b6e',
                   fontSize: '13px',
                   margin: '-8px 0 16px',
                 }}
@@ -3422,7 +3399,6 @@ export default function Dashboard() {
         </div>
       )}
 
-      {/* Create Group Chat Modal */}
       {showCreateGroupModal && (
         <div
           style={{
@@ -3451,7 +3427,7 @@ export default function Dashboard() {
             }}
           >
             <h3 style={{ color: '#f2f3f5', marginBottom: '8px' }}>Create Group Chat</h3>
-            <p style={{ color: '#949ba4', fontSize: '14px', marginBottom: '16px' }}>
+            <p style={{ color: '#b5bac1', fontSize: '14px', marginBottom: '16px' }}>
               Give your group chat a name and select 2–9 other members.
             </p>
             <input
@@ -3475,7 +3451,7 @@ export default function Dashboard() {
               style={{
                 display: 'flex',
                 justifyContent: 'space-between',
-                color: '#b5bac1',
+                color: '#c7ccd4',
                 fontSize: '12px',
                 marginBottom: '8px',
               }}
@@ -3495,11 +3471,11 @@ export default function Dashboard() {
               }}
             >
               {groupMembersLoading ? (
-                <div style={{ color: '#949ba4', fontSize: '13px', padding: '12px' }}>
+                <div style={{ color: '#b5bac1', fontSize: '13px', padding: '12px' }}>
                   Loading eligible users…
                 </div>
               ) : eligibleGroupMembers.length === 0 ? (
-                <div style={{ color: '#949ba4', fontSize: '13px', padding: '12px' }}>
+                <div style={{ color: '#b5bac1', fontSize: '13px', padding: '12px' }}>
                   No eligible users are available.
                 </div>
               ) : (
@@ -3512,7 +3488,7 @@ export default function Dashboard() {
                         display: 'flex',
                         alignItems: 'center',
                         gap: '10px',
-                        color: isSelected ? '#f2f3f5' : '#dbdee1',
+                        color: isSelected ? '#f2f3f5' : '#e6e8eb',
                         padding: '9px 12px',
                         borderBottom: '1px solid #2b2d31',
                         cursor:
@@ -3543,7 +3519,7 @@ export default function Dashboard() {
               )}
             </div>
             {groupCreateError && (
-              <p style={{ color: '#f23f43', fontSize: '13px', margin: '0 0 12px' }}>
+              <p style={{ color: '#ff6b6e', fontSize: '13px', margin: '0 0 12px' }}>
                 {groupCreateError}
               </p>
             )}
@@ -3584,7 +3560,6 @@ export default function Dashboard() {
         </div>
       )}
 
-      {/* Add Members to Existing Group Modal */}
       {showAddGroupMembersModal && currentView.type === 'group' && (
         <div
           style={{
@@ -3615,14 +3590,14 @@ export default function Dashboard() {
             <h3 style={{ color: '#f2f3f5', marginTop: 0, marginBottom: '8px' }}>
               Add Members to {currentView.data.name}
             </h3>
-            <p style={{ color: '#949ba4', fontSize: '14px', marginBottom: '12px' }}>
+            <p style={{ color: '#b5bac1', fontSize: '14px', marginBottom: '12px' }}>
               Select members to add ({currentView.data.members?.length || 0}/10 in group).
             </p>
             <div
               style={{
                 display: 'flex',
                 justifyContent: 'space-between',
-                color: '#b5bac1',
+                color: '#c7ccd4',
                 fontSize: '12px',
                 marginBottom: '8px',
               }}
@@ -3642,11 +3617,11 @@ export default function Dashboard() {
               }}
             >
               {addMembersLoading ? (
-                <div style={{ color: '#949ba4', fontSize: '13px', padding: '12px' }}>
+                <div style={{ color: '#b5bac1', fontSize: '13px', padding: '12px' }}>
                   Loading eligible users…
                 </div>
               ) : addableGroupMembers.length === 0 ? (
-                <div style={{ color: '#949ba4', fontSize: '13px', padding: '12px' }}>
+                <div style={{ color: '#b5bac1', fontSize: '13px', padding: '12px' }}>
                   No eligible users available to add.
                 </div>
               ) : (
@@ -3664,7 +3639,7 @@ export default function Dashboard() {
                         display: 'flex',
                         alignItems: 'center',
                         gap: '10px',
-                        color: isSelected ? '#f2f3f5' : '#dbdee1',
+                        color: isSelected ? '#f2f3f5' : '#e6e8eb',
                         padding: '9px 12px',
                         borderBottom: '1px solid #2b2d31',
                         cursor: isDisabled ? 'not-allowed' : 'pointer',
@@ -3692,7 +3667,7 @@ export default function Dashboard() {
               )}
             </div>
             {addMembersError && (
-              <p style={{ color: '#f23f43', fontSize: '13px', margin: '0 0 12px' }}>
+              <p style={{ color: '#ff6b6e', fontSize: '13px', margin: '0 0 12px' }}>
                 {addMembersError}
               </p>
             )}
@@ -3766,12 +3741,12 @@ export default function Dashboard() {
             }}
           >
             <h3 style={{ color: '#f2f3f5', marginTop: 0 }}>Delete group?</h3>
-            <p style={{ color: '#dbdee1', fontSize: '14px' }}>
+            <p style={{ color: '#e6e8eb', fontSize: '14px' }}>
               Are you sure you want to delete <strong>{currentView.data?.name}</strong>? This
               permanently deletes the group and its messages. Existing reports will remain.
             </p>
             {groupActionMessage && (
-              <p style={{ color: '#f23f43', fontSize: '13px' }}>{groupActionMessage}</p>
+              <p style={{ color: '#ff6b6e', fontSize: '13px' }}>{groupActionMessage}</p>
             )}
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '20px' }}>
               <button
@@ -3792,7 +3767,7 @@ export default function Dashboard() {
                 onClick={() => void handleDeleteGroup()}
                 disabled={groupActionLoading}
                 style={{
-                  backgroundColor: '#f23f43',
+                  backgroundColor: '#c92a2e',
                   color: '#fff',
                   border: 'none',
                   padding: '9px 14px',
@@ -3808,7 +3783,6 @@ export default function Dashboard() {
         </div>
       )}
 
-      {/* User Settings Modal */}
       {showSettingsModal && (
         <div
           style={{
@@ -3846,7 +3820,7 @@ export default function Dashboard() {
                   marginBottom: '6px',
                 }}
               >
-                <label style={{ fontSize: '12px', fontWeight: 'bold', color: '#b5bac1' }}>
+                <label style={{ fontSize: '12px', fontWeight: 'bold', color: '#c7ccd4' }}>
                   NICKNAME
                 </label>
                 <button
@@ -3862,7 +3836,7 @@ export default function Dashboard() {
                   style={{
                     background: 'none',
                     border: 'none',
-                    color: '#00a8fc',
+                    color: '#38bdf8',
                     fontSize: '12px',
                     cursor: 'pointer',
                   }}
@@ -3926,7 +3900,7 @@ export default function Dashboard() {
                   marginBottom: '6px',
                 }}
               >
-                <label style={{ fontSize: '12px', fontWeight: 'bold', color: '#b5bac1' }}>
+                <label style={{ fontSize: '12px', fontWeight: 'bold', color: '#c7ccd4' }}>
                   USERNAME
                 </label>
                 <button
@@ -3942,7 +3916,7 @@ export default function Dashboard() {
                   style={{
                     background: 'none',
                     border: 'none',
-                    color: '#00a8fc',
+                    color: '#38bdf8',
                     fontSize: '12px',
                     cursor: 'pointer',
                   }}
@@ -4006,7 +3980,7 @@ export default function Dashboard() {
                   marginBottom: '6px',
                 }}
               >
-                <label style={{ fontSize: '12px', fontWeight: 'bold', color: '#b5bac1' }}>
+                <label style={{ fontSize: '12px', fontWeight: 'bold', color: '#c7ccd4' }}>
                   EMAIL
                 </label>
                 <button
@@ -4017,7 +3991,7 @@ export default function Dashboard() {
                   style={{
                     background: 'none',
                     border: 'none',
-                    color: '#b5bac1',
+                    color: '#c7ccd4',
                     padding: '2px',
                     cursor: 'pointer',
                   }}
@@ -4045,7 +4019,7 @@ export default function Dashboard() {
             {profileMessage && (
               <div
                 style={{
-                  color: profileMessage.toLowerCase().includes('success') ? '#23a55a' : '#f23f43',
+                  color: profileMessage.toLowerCase().includes('success') ? '#3ba55d' : '#ff6b6e',
                   fontSize: '13px',
                   marginBottom: '12px',
                 }}
@@ -4069,7 +4043,7 @@ export default function Dashboard() {
                   <div style={{ fontSize: '14px', color: '#f2f3f5', fontWeight: 'bold' }}>
                     Admin Controls
                   </div>
-                  <div style={{ fontSize: '12px', color: '#949ba4' }}>
+                  <div style={{ fontSize: '12px', color: '#b5bac1' }}>
                     Manage users, roles, and account statuses
                   </div>
                 </div>
@@ -4124,7 +4098,6 @@ export default function Dashboard() {
               </button>
             </div>
 
-            {/* Fingerprint & Passkeys Section */}
             <div
               style={{
                 marginBottom: '20px',
@@ -4142,7 +4115,7 @@ export default function Dashboard() {
               >
                 Fingerprint & Passkeys
               </div>
-              <div style={{ fontSize: '12px', color: '#949ba4', marginBottom: '10px' }}>
+              <div style={{ fontSize: '12px', color: '#b5bac1', marginBottom: '10px' }}>
                 Enter your current password to register or remove a device passkey.
               </div>
               <div style={{ display: 'flex', gap: '8px', marginBottom: '10px' }}>
@@ -4180,14 +4153,14 @@ export default function Dashboard() {
                 </button>
               </div>
               {!isPasskeySupportedOnBrowser() && (
-                <div style={{ color: '#949ba4', fontSize: '12px', marginBottom: '8px' }}>
+                <div style={{ color: '#b5bac1', fontSize: '12px', marginBottom: '8px' }}>
                   This browser does not support WebAuthn passkeys.
                 </div>
               )}
               {passkeyStatus && (
                 <div
                   style={{
-                    color: passkeyStatus.startsWith('Error:') ? '#f23f43' : '#23a55a',
+                    color: passkeyStatus.startsWith('Error:') ? '#ff6b6e' : '#3ba55d',
                     fontSize: '12px',
                     marginBottom: '8px',
                   }}
@@ -4209,7 +4182,7 @@ export default function Dashboard() {
                     fontSize: '12px',
                   }}
                 >
-                  <span style={{ color: '#dbdee1' }}>
+                  <span style={{ color: '#e6e8eb' }}>
                     Passkey ({pk.credentialId.slice(0, 14)}…)
                   </span>
                   <button
@@ -4218,7 +4191,7 @@ export default function Dashboard() {
                     onClick={() => void handleDeletePasskey(pk.credentialId)}
                     style={{
                       backgroundColor: 'transparent',
-                      color: '#f23f43',
+                      color: '#ff6b6e',
                       border: '1px solid #f23f43',
                       borderRadius: '4px',
                       padding: '4px 8px',
@@ -4249,7 +4222,6 @@ export default function Dashboard() {
         </div>
       )}
 
-      {/* Change Password Popup Modal */}
       {showPasswordModal && (
         <div
           style={{
@@ -4281,7 +4253,7 @@ export default function Dashboard() {
                 style={{
                   fontSize: '12px',
                   fontWeight: 'bold',
-                  color: '#b5bac1',
+                  color: '#c7ccd4',
                   display: 'block',
                   marginBottom: '4px',
                 }}
@@ -4312,7 +4284,7 @@ export default function Dashboard() {
                     right: '12px',
                     top: '10px',
                     cursor: 'pointer',
-                    color: '#b5bac1',
+                    color: '#c7ccd4',
                   }}
                 >
                   {renderPasswordEye(showCurrentPassword)}
@@ -4325,7 +4297,7 @@ export default function Dashboard() {
                 style={{
                   fontSize: '12px',
                   fontWeight: 'bold',
-                  color: '#b5bac1',
+                  color: '#c7ccd4',
                   display: 'block',
                   marginBottom: '4px',
                 }}
@@ -4356,7 +4328,7 @@ export default function Dashboard() {
                     right: '12px',
                     top: '10px',
                     cursor: 'pointer',
-                    color: '#b5bac1',
+                    color: '#c7ccd4',
                   }}
                 >
                   {renderPasswordEye(showNewPassword)}
@@ -4369,7 +4341,7 @@ export default function Dashboard() {
                 style={{
                   fontSize: '12px',
                   fontWeight: 'bold',
-                  color: '#b5bac1',
+                  color: '#c7ccd4',
                   display: 'block',
                   marginBottom: '4px',
                 }}
@@ -4400,7 +4372,7 @@ export default function Dashboard() {
                     right: '12px',
                     top: '10px',
                     cursor: 'pointer',
-                    color: '#b5bac1',
+                    color: '#c7ccd4',
                   }}
                 >
                   {renderPasswordEye(showConfirmPassword)}
@@ -4411,7 +4383,7 @@ export default function Dashboard() {
             {passwordMessage && (
               <p
                 style={{
-                  color: passwordMessage.includes('successfully') ? '#23a55a' : '#f23f43',
+                  color: passwordMessage.includes('successfully') ? '#3ba55d' : '#ff6b6e',
                   fontSize: '13px',
                   marginBottom: '15px',
                 }}
@@ -4452,7 +4424,6 @@ export default function Dashboard() {
         </div>
       )}
 
-      {/* Report Message Modal */}
       {reportTarget && (
         <div
           style={{
@@ -4478,7 +4449,7 @@ export default function Dashboard() {
             }}
           >
             <h3 style={{ color: '#f2f3f5', marginBottom: '8px' }}>Report Message</h3>
-            <p style={{ color: '#949ba4', fontSize: '14px', marginBottom: '12px' }}>
+            <p style={{ color: '#b5bac1', fontSize: '14px', marginBottom: '12px' }}>
               Tell us why this message should be reviewed.
             </p>
             <textarea
@@ -4500,7 +4471,7 @@ export default function Dashboard() {
               }}
             />
             {reportNotice && (
-              <div style={{ color: '#f23f43', fontSize: '13px', marginBottom: '12px' }}>
+              <div style={{ color: '#ff6b6e', fontSize: '13px', marginBottom: '12px' }}>
                 {reportNotice}
               </div>
             )}
@@ -4541,7 +4512,6 @@ export default function Dashboard() {
         </div>
       )}
 
-      {/* View User Profile Modal */}
       {viewProfileUser && (
         <div
           style={{
@@ -4582,7 +4552,7 @@ export default function Dashboard() {
             </h3>
             <div
               style={{
-                color: '#b5bac1',
+                color: '#c7ccd4',
                 fontSize: '13px',
                 marginBottom: '8px',
                 textAlign: 'center',
@@ -4593,10 +4563,10 @@ export default function Dashboard() {
             <p
               style={{
                 color: viewProfileUser.isBlocked
-                  ? '#f23f43'
+                  ? '#ff6b6e'
                   : viewProfileUser.status === 'Online'
-                    ? '#23a55a'
-                    : '#949ba4',
+                    ? '#3ba55d'
+                    : '#b5bac1',
                 fontSize: '14px',
                 marginBottom: '24px',
                 textAlign: 'center',
