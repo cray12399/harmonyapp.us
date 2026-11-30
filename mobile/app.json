@@ -40,7 +40,7 @@
       [
         "expo-build-properties",
         {
-          "android": { "compileSdkVersion": 35 },
+          "android": { "compileSdkVersion": 37 },
           "ios": { "deploymentTarget": "16.4" }
         }
       ]

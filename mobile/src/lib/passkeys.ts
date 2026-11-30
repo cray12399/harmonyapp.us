@@ -1,56 +1,131 @@
 import { NativeModules, Platform } from 'react-native';
 import { Passkey, type PasskeyCreateRequest, type PasskeyGetRequest } from 'react-native-passkey';
-import { getToken } from './authStorage';
-
-const API_BASE_URL = 'https://harmonyapp.us/api/auth/passkeys';
+import { apiRequest } from './api';
 
 type PasskeyConfig = { rpId: string; iosReady: boolean; androidReady: boolean };
 export type SavedPasskey = { credentialId: string; createdAt: string };
 type Options<T> = { flowId: string; options: T };
 export type PasskeySession = { token: string; user: Record<string, unknown> };
 
-async function request<T>(path: string, method = 'GET', body?: unknown, authenticated = false): Promise<T> {
-  const token = authenticated ? await getToken() : null;
-  const response = await fetch(`${API_BASE_URL}${path}`, {
-    method,
-    headers: {
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
-    },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-  });
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.error || 'Passkey request failed');
-  return data as T;
+function formatPasskeyError(step: string, err: unknown) {
+  const e = err as {
+    code?: unknown;
+    name?: unknown;
+    message?: unknown;
+    status?: unknown;
+    response?: { status?: unknown; data?: unknown };
+    body?: unknown;
+    responseText?: unknown;
+  } | null;
+
+  return {
+    step,
+    code: e?.code,
+    name: e?.name,
+    message: e?.message,
+    stringified: String(err),
+    status: e?.status ?? e?.response?.status,
+    body: e?.body ?? e?.response?.data ?? e?.responseText,
+  };
 }
 
 export async function passkeysAvailable(): Promise<boolean> {
+  if (Platform.OS !== 'ios' && Platform.OS !== 'android') return false;
   if (!NativeModules.Passkey || !Passkey.isSupported()) return false;
-  const config = await request<PasskeyConfig>('/config');
-  return Platform.OS === 'ios' ? config.iosReady : Platform.OS === 'android' && config.androidReady;
+  try {
+    const config = await apiRequest<PasskeyConfig>('/auth/passkeys/config', {
+      authenticated: false,
+    });
+    return Platform.OS === 'ios' ? Boolean(config.iosReady) : Boolean(config.androidReady);
+  } catch (err) {
+    console.error('[PasskeyConfigError]', formatPasskeyError('config', err));
+    return false;
+  }
 }
 
 export async function registerPasskey(password: string): Promise<void> {
-  const { flowId, options } = await request<Options<PasskeyCreateRequest>>(
-    '/registration/options', 'POST', { password }, true
-  );
-  const credential = await Passkey.create(options);
-  await request('/registration/verify', 'POST', { flowId, credential }, true);
+  let flowId: string;
+  let options: PasskeyCreateRequest;
+
+  try {
+    const res = await apiRequest<Options<PasskeyCreateRequest>>(
+      '/auth/passkeys/registration/options',
+      { method: 'POST', body: { password }, authenticated: true },
+    );
+    flowId = res.flowId;
+    options = res.options;
+  } catch (err) {
+    console.error('[PasskeyRegisterError]', formatPasskeyError('registration/options', err));
+    throw err;
+  }
+
+  let credential: Awaited<ReturnType<typeof Passkey.create>>;
+  try {
+    credential = await Passkey.create(options);
+  } catch (err) {
+    console.error('[PasskeyRegisterError]', formatPasskeyError('Passkey.create', err));
+    throw err;
+  }
+
+  try {
+    await apiRequest('/auth/passkeys/registration/verify', {
+      method: 'POST',
+      body: { flowId, credential },
+      authenticated: true,
+    });
+  } catch (err) {
+    console.error('[PasskeyRegisterError]', formatPasskeyError('registration/verify', err));
+    throw err;
+  }
 }
 
 export async function signInWithPasskey(): Promise<PasskeySession> {
-  const { flowId, options } = await request<Options<PasskeyGetRequest>>(
-    '/authentication/options', 'POST'
-  );
-  const credential = await Passkey.get(options);
-  return request<PasskeySession>('/authentication/verify', 'POST', { flowId, credential });
+  let flowId: string;
+  let options: PasskeyGetRequest;
+
+  try {
+    const res = await apiRequest<Options<PasskeyGetRequest>>(
+      '/auth/passkeys/authentication/options',
+      { method: 'POST', authenticated: false },
+    );
+    flowId = res.flowId;
+    options = res.options;
+  } catch (err) {
+    console.error('[PasskeyAuthError]', formatPasskeyError('authentication/options', err));
+    throw err;
+  }
+
+  let credential: Awaited<ReturnType<typeof Passkey.get>>;
+  try {
+    credential = await Passkey.get(options);
+  } catch (err) {
+    console.error('[PasskeyAuthError]', formatPasskeyError('Passkey.get', err));
+    throw err;
+  }
+
+  try {
+    return await apiRequest<PasskeySession>('/auth/passkeys/authentication/verify', {
+      method: 'POST',
+      body: { flowId, credential },
+      authenticated: false,
+    });
+  } catch (err) {
+    console.error('[PasskeyAuthError]', formatPasskeyError('authentication/verify', err));
+    throw err;
+  }
 }
 
 export async function listPasskeys(): Promise<SavedPasskey[]> {
-  const result = await request<{ passkeys: SavedPasskey[] }>('/', 'GET', undefined, true);
-  return result.passkeys;
+  const result = await apiRequest<{ passkeys?: SavedPasskey[] }>('/auth/passkeys', {
+    authenticated: true,
+  });
+  return Array.isArray(result.passkeys) ? result.passkeys : [];
 }
 
 export async function removePasskey(credentialId: string, password: string): Promise<void> {
-  await request(`/${encodeURIComponent(credentialId)}`, 'DELETE', { password }, true);
+  await apiRequest(`/auth/passkeys/${encodeURIComponent(credentialId)}`, {
+    method: 'DELETE',
+    body: { password },
+    authenticated: true,
+  });
 }
