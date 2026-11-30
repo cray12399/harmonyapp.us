@@ -177,6 +177,19 @@ const createConversation = async (req, res) => {
       .populate("members", "_id username nickname")
       .lean();
 
+    try {
+      await emitToUsers(
+        [req.user._id, ...otherIds],
+        "conversation:created",
+        {
+          conversationId: String(conversation._id),
+          conversation,
+        }
+      );
+    } catch (realtimeError) {
+      console.error("Real-time delivery failed:", realtimeError);
+    }
+
     return res.status(201).json({ conversation });
   } catch (error) {
     if (type === 0 && error.code === 11000) {
@@ -465,6 +478,19 @@ const addGroupMembers = async (req, res) => {
       });
     }
 
+    try {
+      const recipientIds = conversation.members.map((member) =>
+        String(member?._id ?? member)
+      );
+      await emitToUsers(recipientIds, "conversation:updated", {
+        conversationId: String(id),
+        conversation,
+        addedMemberIds: newIds,
+      });
+    } catch (realtimeError) {
+      console.error("Real-time delivery failed:", realtimeError);
+    }
+
     return res.status(200).json({ conversation });
   } catch (error) {
     console.error("Could not add group members:", error);
@@ -481,12 +507,16 @@ const deleteGroup = async (req, res) => {
   }
 
   try {
+    let memberIdsToNotify = [];
+
     const result = await mongoose.connection.transaction(async (session) => {
       const group = await Conversation.findOne({ _id: id, type: 1 }).session(session);
       if (!group) return { status: 404, error: "Group not found" };
       if (String(group.createdBy) !== String(req.user._id)) {
         return { status: 403, error: "Only the group creator can delete this group" };
       }
+
+      memberIdsToNotify = group.members.map((memberId) => String(memberId));
 
       const groupMessages = await Message.find({ conversation: id })
         .select("_id")
@@ -515,6 +545,16 @@ const deleteGroup = async (req, res) => {
       return { status: 200 };
     });
 
+    if (result.status === 200 && memberIdsToNotify.length > 0) {
+      try {
+        await emitToUsers(memberIdsToNotify, "conversation:deleted", {
+          conversationId: String(id),
+        });
+      } catch (realtimeError) {
+        console.error("Real-time delivery failed:", realtimeError);
+      }
+    }
+
     return res.status(result.status).json(
       result.error ? { error: result.error } : { message: "Group deleted" }
     );
@@ -531,6 +571,9 @@ const leaveGroup = async (req, res) => {
   }
 
   try {
+    let remainingMemberIds = [];
+    const leavingUserId = String(req.user._id);
+
     const result = await mongoose.connection.transaction(async (session) => {
       const group = await Conversation.findOne({ _id: id, type: 1 }).session(session);
       if (!group) return { status: 404, error: "Group not found" };
@@ -555,6 +598,8 @@ const leaveGroup = async (req, res) => {
         return { status: 404, error: "You are not a member of this group" };
       }
 
+      remainingMemberIds = updatedGroup.members.map((memberId) => String(memberId));
+
       const [leaveMessage] = await Message.create(
         [{
           conversation: id,
@@ -568,6 +613,21 @@ const leaveGroup = async (req, res) => {
 
       return { status: 200 };
     });
+
+    if (result.status === 200) {
+      try {
+        await emitToUsers(
+          [...remainingMemberIds, leavingUserId],
+          "conversation:member-left",
+          {
+            conversationId: String(id),
+            userId: leavingUserId,
+          }
+        );
+      } catch (realtimeError) {
+        console.error("Real-time delivery failed:", realtimeError);
+      }
+    }
 
     return res.status(result.status).json(
       result.error ? { error: result.error } : { message: "You left the group" }

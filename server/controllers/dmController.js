@@ -2,6 +2,7 @@ const mongoose = require("mongoose");
 const User = require("../models/User");
 const Conversation = require("../models/Conversation");
 const Block = require("../models/Block");
+const { emitToUsers } = require("../services/realtimeService");
 
 const createDM = async (req, res) => {
   const userId = req.user?.userId;
@@ -56,6 +57,7 @@ const createDM = async (req, res) => {
         error: "Unable to start a conversation with this user",
       });
     }
+
     let conversation = await Conversation.findOne({
       type: 0,
       $or: [
@@ -80,6 +82,19 @@ const createDM = async (req, res) => {
         dmKey,
         createdBy: userId,
       });
+
+      try {
+        await emitToUsers(
+          [userId, recipientId],
+          "conversation:created",
+          {
+            conversationId: String(conversation._id),
+            conversation,
+          }
+        );
+      } catch (realtimeError) {
+        console.error("Real-time delivery failed:", realtimeError);
+      }
 
       return res.status(201).json({ conversation });
     } catch (error) {

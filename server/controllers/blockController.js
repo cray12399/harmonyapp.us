@@ -1,8 +1,6 @@
-
 const mongoose = require("mongoose");
 const User = require("../models/User");
 const Block = require("../models/Block");
-const Friendship = require("../models/Friendship");
 const { emitToUsers } = require("../services/realtimeService");
 
 // POST /api/users/block
@@ -40,30 +38,10 @@ const blockUser = async (req, res) => {
       });
     }
 
-    const pairKey = [
-      userId.toLowerCase(),
-      targetId.toLowerCase(),
-    ].sort().join(":");
-
-    const block = await mongoose.connection.transaction(
-      async (session) => {
-        const [createdBlock] = await Block.create(
-          [{
-            blocker: userId,
-            blocked: targetId,
-          }],
-          { session }
-        );
-
-        // Remove existing friendship or pending request.
-        await Friendship.deleteOne(
-          { pairKey },
-          { session }
-        );
-
-        return createdBlock;
-      }
-    );
+    const block = await Block.create({
+      blocker: userId,
+      blocked: targetId,
+    });
 
     try {
       await emitToUsers(
@@ -121,6 +99,16 @@ const unblockUser = async (req, res) => {
       return res.status(404).json({
         error: "Blocked user not found",
       });
+    }
+
+    try {
+      await emitToUsers(
+        [userId, targetId],
+        "friends:updated",
+        {}
+      );
+    } catch (error) {
+      console.error("Real-time friend update failed:", error);
     }
 
     return res.status(200).json({

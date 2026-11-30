@@ -24,16 +24,6 @@ export interface ReportedMessage {
   groupDeleted: boolean;
 }
 
-export interface AdminChatMessage {
-  id: number | string;
-  sender: string;
-  roleTitle: string;
-  avatarText: string;
-  color: string;
-  text: string;
-  timestamp: string;
-}
-
 export default function AdminPanel() {
   const normalizeUser = (user: any): ManagedUser => {
     const username = user.username || 'unknown';
@@ -78,7 +68,7 @@ export default function AdminPanel() {
   };
 
   // Top-level Admin Section Tab
-  const [adminSection, setAdminSection] = useState<'users' | 'reports' | 'chat'>('users');
+  const [adminSection, setAdminSection] = useState<'users' | 'reports'>('users');
 
   // --- USER MANAGEMENT STATE ---
   const [users, setUsers] = useState<ManagedUser[]>([]);
@@ -170,10 +160,6 @@ export default function AdminPanel() {
   useEffect(() => {
     void loadAdminData();
   }, []);
-
-  // --- ADMIN CHAT STATE ---
-  const [adminMessages, setAdminMessages] = useState<AdminChatMessage[]>([]);
-  const [adminChatInput, setAdminChatInput] = useState('');
 
   // Prefix & Multi-Field Filtering for Users
   const filteredUsers = users.filter((user) => {
@@ -430,30 +416,6 @@ export default function AdminPanel() {
     }
   };
 
-  // --- ADMIN CHAT HANDLER ---
-  const handleSendAdminMessage = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!adminChatInput.trim()) return;
-
-    const now = new Date();
-    const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-
-    const newMsg: AdminChatMessage = {
-      id: Date.now(),
-      sender: 'TestUser (You)',
-      roleTitle: 'Admin',
-      avatarText: 'T',
-      color: '#5865F2',
-      text: adminChatInput.trim(),
-      timestamp: `Today at ${timeStr}`,
-    };
-
-    setAdminMessages([...adminMessages, newMsg]);
-    setAdminChatInput('');
-  };
-
-  const activeAdminsList = users.filter((u) => u.role === 2);
-
   const inputStyle: React.CSSProperties = {
     width: '100%',
     backgroundColor: '#1e1f22',
@@ -534,28 +496,6 @@ export default function AdminPanel() {
             }}
           >
             {isRefreshing ? 'Refreshing…' : '↻ Refresh'}
-          </button>
-
-          <button
-            onClick={() => setAdminSection('chat')}
-            style={{
-              backgroundColor: adminSection === 'chat' ? '#5865F2' : '#2b2d31',
-              color: adminSection === 'chat' ? '#ffffff' : '#b5bac1',
-              border: '1px solid #3f4147',
-              padding: '10px 18px',
-              borderRadius: '6px',
-              fontWeight: 'bold',
-              fontSize: '14px',
-              cursor: 'pointer',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '8px',
-            }}
-          >
-            <span>💬 Admin Chat</span>
-            <span style={{ backgroundColor: 'rgba(35, 165, 90, 0.25)', color: '#23a55a', padding: '2px 8px', borderRadius: '12px', fontSize: '12px' }}>
-              {activeAdminsList.length} Admins
-            </span>
           </button>
         </div>
       </div>
@@ -958,115 +898,6 @@ export default function AdminPanel() {
             )}
           </div>
         </>
-      )}
-
-      {/* ===================================================================== */}
-      {/* TAB 3: PRIVATE ADMIN CHAT ROOM                                        */}
-      {/* ===================================================================== */}
-      {adminSection === 'chat' && (
-        <div style={{ display: 'flex', gap: '16px', flex: 1, minHeight: '460px' }}>
-          
-          {/* Main Chat Feed & Input */}
-          <div style={{ flex: 1, backgroundColor: '#2b2d31', borderRadius: '8px', border: '1px solid #3f4147', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-            {/* Channel Banner */}
-            <div style={{ padding: '14px 18px', backgroundColor: '#232428', borderBottom: '1px solid #1f2023', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <div>
-                <div style={{ fontWeight: 'bold', color: '#f2f3f5', fontSize: '15px' }}>🔒 #admin-lounge</div>
-                <div style={{ fontSize: '12px', color: '#949ba4' }}>Private staff channel visible only to administrators</div>
-              </div>
-              <span style={{ backgroundColor: 'rgba(242, 63, 67, 0.15)', color: '#f23f43', border: '1px solid rgba(242, 63, 67, 0.35)', padding: '4px 10px', borderRadius: '4px', fontSize: '11px', fontWeight: 'bold', textTransform: 'uppercase' }}>
-                Admins Only
-              </span>
-            </div>
-
-            {/* Messages Scroll Area */}
-            <div style={{ flex: 1, padding: '20px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '16px' }}>
-              {adminMessages.map((msg) => (
-                <div key={msg.id} style={{ display: 'flex', gap: '12px', alignItems: 'flex-start' }}>
-                  <div
-                    style={{
-                      width: '38px',
-                      height: '38px',
-                      backgroundColor: msg.color,
-                      borderRadius: '50%',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      color: '#fff',
-                      fontWeight: 'bold',
-                      fontSize: '15px',
-                      flexShrink: 0,
-                    }}
-                  >
-                    {msg.avatarText}
-                  </div>
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                      <span style={{ fontWeight: 'bold', color: '#f2f3f5', fontSize: '14px' }}>{msg.sender}</span>
-                      <span style={{ backgroundColor: '#5865F2', color: '#fff', fontSize: '10px', fontWeight: 'bold', padding: '2px 6px', borderRadius: '4px', textTransform: 'uppercase' }}>
-                        {msg.roleTitle}
-                      </span>
-                      <span style={{ fontSize: '11px', color: '#949ba4' }}>{msg.timestamp}</span>
-                    </div>
-                    <div style={{ color: '#dbdee1', fontSize: '14px', marginTop: '4px', lineHeight: '1.4', wordBreak: 'break-word' }}>
-                      {msg.text}
-                    </div>
-                  </div>
-                </div>
-              ))}
-            </div>
-
-            {/* Message Input Bar */}
-            <form onSubmit={handleSendAdminMessage} style={{ padding: '14px 18px', backgroundColor: '#232428', borderTop: '1px solid #1f2023', display: 'flex', gap: '10px' }}>
-              <input
-                type="text"
-                value={adminChatInput}
-                onChange={(e) => setAdminChatInput(e.target.value)}
-                placeholder="Message #admin-lounge..."
-                style={{ ...inputStyle, flex: 1, backgroundColor: '#383a40', border: 'none', padding: '11px 14px' }}
-              />
-              <button
-                type="submit"
-                style={{
-                  backgroundColor: '#5865F2',
-                  color: '#fff',
-                  border: 'none',
-                  padding: '0 18px',
-                  borderRadius: '4px',
-                  fontWeight: 'bold',
-                  fontSize: '13px',
-                  cursor: 'pointer',
-                }}
-              >
-                Send
-              </button>
-            </form>
-          </div>
-
-          {/* Right-Side Admin Roster Sidebar */}
-          <div style={{ width: '220px', backgroundColor: '#2b2d31', borderRadius: '8px', border: '1px solid #3f4147', padding: '16px', display: 'flex', flexDirection: 'column', gap: '12px', flexShrink: 0 }}>
-            <div style={{ fontSize: '12px', fontWeight: 'bold', color: '#949ba4', textTransform: 'uppercase' }}>
-              Admins — {activeAdminsList.length}
-            </div>
-            {activeAdminsList.map((admin) => (
-              <div key={admin.id} style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                <div style={{ position: 'relative' }}>
-                  <div style={{ width: '32px', height: '32px', backgroundColor: '#f23f43', borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#fff', fontWeight: 'bold', fontSize: '14px' }}>
-                    {admin.username[0].toUpperCase()}
-                  </div>
-                  <div style={{ position: 'absolute', bottom: -1, right: -1, width: '9px', height: '9px', backgroundColor: '#23a55a', borderRadius: '50%', border: '2px solid #2b2d31' }} />
-                </div>
-                <div style={{ overflow: 'hidden' }}>
-                  <div style={{ fontSize: '13px', fontWeight: 'bold', color: '#f2f3f5', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                    @{admin.username}
-                  </div>
-                  <div style={{ fontSize: '11px', color: '#949ba4' }}>Administrator</div>
-                </div>
-              </div>
-            ))}
-          </div>
-
-        </div>
       )}
 
       {/* ===================================================================== */}
