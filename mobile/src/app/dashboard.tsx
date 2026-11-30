@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   StyleSheet,
   View,
@@ -14,9 +14,16 @@ import {
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { io, type Socket } from 'socket.io-client';
 import { apiRequest, MobileApiError } from '../lib/api';
 import { clearSession, getToken } from '../lib/authStorage';
-import { listPasskeys, passkeysAvailable, registerPasskey, removePasskey, type SavedPasskey } from '../lib/passkeys';
+import {
+  listPasskeys,
+  passkeysAvailable,
+  registerPasskey,
+  removePasskey,
+  type SavedPasskey,
+} from '../lib/passkeys';
 
 interface Message {
   id: string;
@@ -37,7 +44,14 @@ interface Friend {
   avatarText: string;
   color: string;
   isBlocked: boolean;
+  isOnline?: boolean;
   messages: Message[];
+}
+
+interface GroupMember {
+  id: string;
+  username: string;
+  nickname?: string;
 }
 
 interface GroupChat {
@@ -47,7 +61,7 @@ interface GroupChat {
   avatarText: string;
   color: string;
   channels: string[];
-  members: Array<{ id: string; username: string; nickname?: string }>;
+  members: GroupMember[];
   messages: Record<string, Message[]>;
 }
 
@@ -77,6 +91,8 @@ interface ReportedMessage {
 interface ConversationSummary {
   id: string;
   type: 0 | 1;
+  name?: string | null;
+  createdBy?: string;
   members: string[];
   lastMessageAt?: string;
 }
@@ -84,25 +100,61 @@ interface ConversationSummary {
 interface EligibleUser {
   _id: string;
   username: string;
+  nickname?: string;
 }
 
 const formatTimestamp = (value?: string) =>
-  value ? new Date(value).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+  value
+    ? new Date(value).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    : '';
+
+const extractId = (value: any): string => {
+  if (!value) return '';
+  if (typeof value === 'string' || typeof value === 'number') return String(value).trim();
+  if (typeof value === 'object') {
+    return String(value._id ?? value.id ?? value.userId ?? '').trim();
+  }
+  return '';
+};
+
+const resolveMobileSocketUrl = () => {
+  const env = (process as unknown as { env?: Record<string, string | undefined> }).env;
+  const configured = env?.EXPO_PUBLIC_SOCKET_URL || env?.EXPO_PUBLIC_API_URL;
+  if (typeof configured === 'string' && configured.trim()) {
+    return configured.trim().replace(/\/api\/?$/, '').replace(/\/+$/, '');
+  }
+  return 'https://harmonyapp.us';
+};
 
 export default function DashboardScreen() {
   const router = useRouter();
 
   const [currentUser, setCurrentUser] = useState<any>(null);
+  const currentUserRef = useRef<any>(null);
+  currentUserRef.current = currentUser;
 
   const [selectedRailId, setSelectedRailId] = useState<string>('dm');
 
   const [activeChat, setActiveChat] = useState<{
-    type: 'dm' | 'group' | 'admin-chat';
+    type: 'dm' | 'group';
     id: string;
     name: string;
+    peerId?: string;
     channel?: string;
     isBlocked?: boolean;
   } | null>(null);
+
+  const activeChatRef = useRef(activeChat);
+  activeChatRef.current = activeChat;
+
+  const chatListRef = useRef<FlatList<Message> | null>(null);
+  const keepScrolledToBottomRef = useRef(true);
+
+  const scrollChatToBottom = useCallback((animated = false) => {
+    requestAnimationFrame(() => {
+      chatListRef.current?.scrollToEnd({ animated });
+    });
+  }, []);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [messageInput, setMessageInput] = useState('');
@@ -124,6 +176,15 @@ export default function DashboardScreen() {
   const [groupLoading, setGroupLoading] = useState(false);
   const [groupSaving, setGroupSaving] = useState(false);
   const [groupError, setGroupError] = useState('');
+
+  // Add members to existing group modal state
+  const [showAddMembersModal, setShowAddMembersModal] = useState(false);
+  const [addableUsers, setAddableUsers] = useState<EligibleUser[]>([]);
+  const [selectedNewMemberIds, setSelectedNewMemberIds] = useState<string[]>([]);
+  const [addMembersLoading, setAddMembersLoading] = useState(false);
+  const [addingMembers, setAddingMembers] = useState(false);
+  const [addMembersError, setAddMembersError] = useState('');
+
   const [showGroupActionModal, setShowGroupActionModal] = useState(false);
   const [groupActionLoading, setGroupActionLoading] = useState(false);
   const [groupActionError, setGroupActionError] = useState('');
@@ -158,7 +219,7 @@ export default function DashboardScreen() {
   const [profileMessage, setProfileMessage] = useState('');
   const [profileLoading, setProfileLoading] = useState(false);
 
-  const [adminTab, setAdminTab] = useState<'users' | 'reports' | 'chat'>('users');
+  const [adminTab, setAdminTab] = useState<'users' | 'reports'>('users');
   const [adminUserSearch, setAdminUserSearch] = useState('');
   const [adminUserFilter, setAdminUserFilter] = useState<'all' | 'active' | 'disabled' | 'admin'>('all');
   const [adminReportFilter, setAdminReportFilter] = useState<'pending' | 'all' | 'kept' | 'deleted'>('pending');
@@ -166,9 +227,17 @@ export default function DashboardScreen() {
   const [adminUsersList, setAdminUsersList] = useState<AdminUser[]>([]);
   const [reportedMessages, setReportedMessages] = useState<ReportedMessage[]>([]);
   const [friends, setFriends] = useState<Friend[]>([]);
+  const blockedUserIdsRef = useRef<Set<string>>(new Set());
+  const [onlineUserIds, setOnlineUserIds] = useState<string[]>([]);
+  const hasPresenceSyncRef = useRef(false);
   const [incomingFriendRequests, setIncomingFriendRequests] = useState<Friend[]>([]);
   const [outgoingFriendRequests, setOutgoingFriendRequests] = useState<Friend[]>([]);
   const [groupChats, setGroupChats] = useState<GroupChat[]>([]);
+  const groupChatsRef = useRef<GroupChat[]>([]);
+  groupChatsRef.current = groupChats;
+  const friendsRef = useRef<Friend[]>([]);
+  friendsRef.current = friends;
+
   const [conversationRecords, setConversationRecords] = useState<ConversationSummary[]>([]);
   const [liveMessages, setLiveMessages] = useState<Message[]>([]);
   const [unreadConversationIds, setUnreadConversationIds] = useState<string[]>([]);
@@ -200,87 +269,215 @@ export default function DashboardScreen() {
   });
   const [adminFormLoading, setAdminFormLoading] = useState(false);
   const [bulkStatusLoading, setBulkStatusLoading] = useState(false);
-  const [adminChatMessages] = useState<Message[]>([]);
 
-  const normalizeFriend = (entry: any): Friend => {
+  const socketRef = useRef<Socket | null>(null);
+
+  const normalizeFriend = useCallback((entry: any): Friend => {
     const user = entry.user ?? entry;
+    const id = extractId(user._id ?? user.id ?? entry.id);
     const username = user.username ?? 'Unknown User';
     const name = user.nickname || username;
+    const isBlocked =
+      typeof entry.isBlocked === 'boolean'
+        ? entry.isBlocked
+        : blockedUserIdsRef.current.has(id);
+    if (isBlocked) {
+      blockedUserIdsRef.current.add(id);
+    } else {
+      blockedUserIdsRef.current.delete(id);
+    }
     return {
-      id: String(user._id ?? entry.id ?? ''),
+      id,
       friendshipId: String(entry.friendshipId ?? entry._id ?? ''),
       name,
       username,
       avatarText: name.charAt(0).toUpperCase(),
       color: '#5865F2',
-      isBlocked: false,
+      isBlocked,
+      isOnline: typeof entry.isOnline === 'boolean' ? entry.isOnline : undefined,
       messages: [],
     };
-  };
+  }, []);
 
-  const applyFriendData = (payload: any) => {
-    setFriends((payload.friends ?? []).map(normalizeFriend));
-    setIncomingFriendRequests((payload.pending?.incoming ?? []).map(normalizeFriend));
-    setOutgoingFriendRequests((payload.pending?.outgoing ?? []).map(normalizeFriend));
-  };
+  const applyFriendData = useCallback(
+    (payload: any) => {
+      const normalized = (payload.friends ?? []).map(normalizeFriend);
+      setFriends((prev) => {
+        const merged = [...normalized];
+        for (const existing of prev) {
+          if (
+            blockedUserIdsRef.current.has(existing.id) &&
+            !merged.some((item) => item.id === existing.id)
+          ) {
+            merged.push({ ...existing, isBlocked: true });
+          }
+        }
+        return merged;
+      });
+      setIncomingFriendRequests((payload.pending?.incoming ?? []).map(normalizeFriend));
+      setOutgoingFriendRequests((payload.pending?.outgoing ?? []).map(normalizeFriend));
+      setActiveChat((prev) => {
+        if (!prev || prev.type !== 'dm') return prev;
+        const peerId =
+          prev.peerId ||
+          normalized.find((f: Friend) => f.name === prev.name)?.id ||
+          '';
+        if (!peerId) return prev;
+        const matchedFriend = normalized.find((f: Friend) => f.id === peerId);
+        const stillBlocked = matchedFriend
+          ? matchedFriend.isBlocked
+          : blockedUserIdsRef.current.has(peerId);
+        return { ...prev, peerId, isBlocked: stillBlocked };
+      });
+    },
+    [normalizeFriend]
+  );
 
-  const normalizeConversation = (conversation: any): GroupChat => ({
+  const normalizeConversation = useCallback((conversation: any): GroupChat => ({
     id: String(conversation._id),
-    createdBy: String(conversation.createdBy?._id ?? conversation.createdBy ?? ''),
+    createdBy: extractId(conversation.createdBy),
     name: conversation.name || 'Group Chat',
     avatarText: ((conversation.name || 'G').trim().charAt(0) || 'G').toUpperCase(),
     color: '#5865F2',
     channels: ['general'],
     members: (conversation.members ?? []).map((member: any) => ({
-      id: String(member?._id ?? member),
+      id: extractId(member),
       username: member?.username ?? 'Unknown User',
       nickname: member?.nickname,
     })),
     messages: { general: [] },
-  });
+  }), []);
 
-  const messageDisplayName = (message: any) => {
-    const senderId = String(message.sender?._id ?? message.sender ?? '');
-    const groupMember = groupChats
+  const messageDisplayName = useCallback((message: any) => {
+    const senderId = extractId(message.sender);
+    const me = currentUserRef.current;
+    const groupMember = groupChatsRef.current
       .map((group) => group.members.find((member) => member.id === senderId))
       .find((member) => member !== undefined);
     const nickname = [
       message.senderNickname,
       message.sender?.nickname,
-      senderId === String(currentUser?._id) ? currentUser?.nickname : '',
-      friends.find((friend) => friend.id === senderId)?.name,
+      senderId && senderId === extractId(me?._id) ? me?.nickname : '',
+      friendsRef.current.find((friend) => friend.id === senderId)?.name,
       groupMember?.nickname,
     ].find((name) => typeof name === 'string' && name.trim());
     return nickname?.trim() || message.senderUsername || message.sender?.username || 'Unknown';
-  };
+  }, []);
 
-  const handleRequestError = (error: unknown, fallback: string) => {
-    if (error instanceof MobileApiError && error.status === 401) {
-      void clearSession();
-      router.replace('/');
-      return error.message || 'Please sign in again.';
-    }
-    return error instanceof Error ? error.message : fallback;
-  };
-
-  const loadConversationMessages = async (conversationId: string) => {
-    setLiveMessages([]);
-    const payload = await apiRequest<{ messages: any[] }>(`/conversations/${conversationId}/messages`);
-    const messages = (payload.messages ?? []).map((message) => ({
+  const mapApiMessage = useCallback(
+    (message: any): Message => ({
       id: String(message._id),
       _id: String(message._id),
-      senderId: String(message.sender?._id ?? message.sender ?? ''),
+      senderId: extractId(message.sender),
       sender: messageDisplayName(message),
       text: message.content || '',
       timestamp: formatTimestamp(message.createdAt),
       createdAt: message.createdAt,
       isRemoved: message.isRemoved === true,
-    }));
-    setLiveMessages(messages);
+    }),
+    [messageDisplayName]
+  );
+
+  const handleRequestError = useCallback(
+    (error: unknown, fallback: string) => {
+      if (error instanceof MobileApiError && error.status === 401) {
+        void clearSession();
+        router.replace('/');
+        return error.message || 'Please sign in again.';
+      }
+      return error instanceof Error ? error.message : fallback;
+    },
+    [router]
+  );
+
+  const loadConversationMessages = async (conversationId: string) => {
+    if (conversationId.startsWith('blocked-dm:')) {
+      setLiveMessages([]);
+      return [];
+    }
+    keepScrolledToBottomRef.current = true;
+    setLiveMessages([]);
+    const payload = await apiRequest<{ messages: any[] }>(`/conversations/${conversationId}/messages`);
+    const messages = (payload.messages ?? []).map(mapApiMessage);
+    setLiveMessages((prev) => {
+      const combined = [...messages];
+      for (const existing of prev) {
+        if (!existing._id || !combined.some((m) => String(m._id) === String(existing._id))) {
+          combined.push(existing);
+        }
+      }
+      return combined;
+    });
+    scrollChatToBottom(false);
     return messages;
   };
 
-  const refreshDashboardData = async () => {
+  useEffect(() => {
+    if (!activeChat) return;
+    if (keepScrolledToBottomRef.current) {
+      scrollChatToBottom(false);
+    }
+  }, [activeChat, liveMessages.length, scrollChatToBottom]);
+
+  const refreshAdminData = useCallback(async () => {
+    setAdminLoading(true);
+    setAdminMessage('');
+    try {
+      const [usersPayload, reportsPayload] = await Promise.all([
+        apiRequest<any>('/admin/users'),
+        apiRequest<any>('/admin/reports'),
+      ]);
+      setAdminUsersList(
+        (usersPayload.users ?? []).map((user: any) => ({
+          id: String(user._id),
+          name: user.nickname || user.username,
+          username: user.username,
+          nickname: user.nickname || user.username,
+          email: user.email ?? '',
+          status: user.status === 0 ? ('Disabled' as const) : ('Active' as const),
+          role: user.status === 2 ? ('System Admin' as const) : ('Member' as const),
+          verified: user.isVerified === true,
+        }))
+      );
+      setReportedMessages(
+        (reportsPayload.reports ?? []).map((report: any) => {
+          const message = report.message;
+          const groupDeleted = Boolean(message && !message.conversation);
+          const conversation = message?.conversation;
+          return {
+            id: String(report._id),
+            user: message?.sender?.username ?? 'Unknown User',
+            channel: groupDeleted
+              ? 'Group deleted'
+              : conversation
+                ? `${conversation.name || 'Conversation'} (${conversation.type === 0 ? 'DM' : 'Group'})`
+                : 'Unknown chat',
+            reason: report.reason ?? 'No reason provided',
+            content: message?.content ?? 'Message unavailable',
+            reportedBy: report.reportedBy?.username ?? 'Unknown User',
+            timestamp: report.createdAt ? new Date(report.createdAt).toLocaleString() : 'Unknown time',
+            status: report.status ?? 'pending',
+            groupDeleted,
+          };
+        })
+      );
+      setAdminMessage('');
+    } catch (error) {
+      setAdminMessage(handleRequestError(error, 'Could not load admin data.'));
+    } finally {
+      setAdminLoading(false);
+    }
+  }, [handleRequestError]);
+
+  const refreshFriendData = useCallback(async () => {
+    const friendPayload = await apiRequest<any>('/friends');
+    applyFriendData(friendPayload);
+  }, [applyFriendData]);
+
+  const refreshFriendDataRef = useRef(refreshFriendData);
+  refreshFriendDataRef.current = refreshFriendData;
+
+  const refreshDashboardData = useCallback(async () => {
     const [profile, friendPayload, conversationPayload] = await Promise.all([
       apiRequest<any>('/auth/me'),
       apiRequest<any>('/friends'),
@@ -295,12 +492,16 @@ export default function DashboardScreen() {
     applyFriendData(friendPayload);
 
     const conversations = conversationPayload.conversations ?? [];
-    setConversationRecords(conversations.map((conversation: any) => ({
-      id: String(conversation._id),
-      type: conversation.type,
-      members: (conversation.members ?? []).map((member: any) => String(member?._id ?? member)),
-      lastMessageAt: conversation.lastMessageAt,
-    })));
+    setConversationRecords(
+      conversations.map((conversation: any) => ({
+        id: String(conversation._id),
+        type: conversation.type,
+        name: conversation.name,
+        createdBy: extractId(conversation.createdBy),
+        members: (conversation.members ?? []).map((member: any) => extractId(member)),
+        lastMessageAt: conversation.lastMessageAt,
+      }))
+    );
     setGroupChats(
       conversations
         .filter((conversation: any) => conversation.type === 1)
@@ -311,53 +512,7 @@ export default function DashboardScreen() {
     if (user.status === 2) {
       await refreshAdminData();
     }
-  };
-
-  const refreshAdminData = async () => {
-    setAdminLoading(true);
-    setAdminMessage('');
-    try {
-      const [usersPayload, reportsPayload] = await Promise.all([
-        apiRequest<any>('/admin/users'),
-        apiRequest<any>('/admin/reports'),
-      ]);
-      setAdminUsersList((usersPayload.users ?? []).map((user: any) => ({
-        id: String(user._id),
-        name: user.nickname || user.username,
-        username: user.username,
-        nickname: user.nickname || user.username,
-        email: user.email ?? '',
-        status: user.status === 0 ? 'Disabled' as const : 'Active' as const,
-        role: user.status === 2 ? 'System Admin' as const : 'Member' as const,
-        verified: user.isVerified === true,
-      })));
-      setReportedMessages((reportsPayload.reports ?? []).map((report: any) => {
-        const message = report.message;
-        const groupDeleted = Boolean(message && !message.conversation);
-        const conversation = message?.conversation;
-        return {
-          id: String(report._id),
-          user: message?.sender?.username ?? 'Unknown User',
-          channel: groupDeleted
-            ? 'Group deleted'
-            : conversation
-              ? `${conversation.name || 'Conversation'} (${conversation.type === 0 ? 'DM' : 'Group'})`
-              : 'Unknown chat',
-          reason: report.reason ?? 'No reason provided',
-          content: message?.content ?? 'Message unavailable',
-          reportedBy: report.reportedBy?.username ?? 'Unknown User',
-          timestamp: report.createdAt ? new Date(report.createdAt).toLocaleString() : 'Unknown time',
-          status: report.status ?? 'pending',
-          groupDeleted,
-        };
-      }));
-      setAdminMessage('');
-    } catch (error) {
-      setAdminMessage(handleRequestError(error, 'Could not load admin data.'));
-    } finally {
-      setAdminLoading(false);
-    }
-  };
+  }, [applyFriendData, normalizeConversation, refreshAdminData]);
 
   const handleAdminRefresh = async () => {
     try {
@@ -387,14 +542,255 @@ export default function DashboardScreen() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [handleRequestError, refreshDashboardData, router]);
+
+  // Real-time Socket.IO connection for mobile <-> web parity
+  useEffect(() => {
+    const userId = extractId(currentUser?._id);
+    if (!userId) return;
+
+    let cancelled = false;
+    let socket: Socket | null = null;
+
+    const connectSocket = async () => {
+      const token = await getToken();
+      if (!token || cancelled) return;
+
+      socket = io(resolveMobileSocketUrl(), {
+        auth: { token },
+        transports: ['websocket', 'polling'],
+      });
+      socketRef.current = socket;
+
+      const handleNewMessage = (payload: any) => {
+        const convId =
+          extractId(payload?.conversationId) ||
+          extractId(payload?.message?.conversationId) ||
+          extractId(payload?.message?.conversation);
+        if (!convId || !payload?.message) return;
+
+        const mapped = mapApiMessage(payload.message);
+        const currentActive = activeChatRef.current;
+        const isViewingThisChat =
+          currentActive &&
+          currentActive.type !== undefined &&
+          extractId(currentActive.id).toLowerCase() === convId.toLowerCase();
+
+        if (isViewingThisChat) {
+          keepScrolledToBottomRef.current = true;
+          setLiveMessages((prev) => {
+            if (mapped._id && prev.some((m) => String(m._id) === String(mapped._id))) {
+              return prev;
+            }
+            return [...prev, mapped];
+          });
+          scrollChatToBottom(true);
+          void AsyncStorage.setItem(
+            `harmony:last-read:${userId}:${convId}`,
+            new Date().toISOString()
+          );
+          setUnreadConversationIds((prev) => prev.filter((id) => id !== convId));
+        } else {
+          const senderId = extractId(payload.message.sender);
+          if (senderId && senderId !== userId) {
+            setUnreadConversationIds((prev) => (prev.includes(convId) ? prev : [...prev, convId]));
+          }
+        }
+
+        setConversationRecords((prev) =>
+          prev.map((c) =>
+            c.id === convId
+              ? { ...c, lastMessageAt: payload.message.createdAt || new Date().toISOString() }
+              : c
+          )
+        );
+      };
+
+      const handleFriendsUpdated = () => {
+        void refreshFriendDataRef.current().catch(() => {});
+      };
+
+      const handleConversationCreated = (payload: any) => {
+        const conv = payload?.conversation;
+        if (!conv?._id) return;
+        const convId = String(conv._id);
+
+        setConversationRecords((prev) =>
+          prev.some((c) => c.id === convId)
+            ? prev
+            : [
+                {
+                  id: convId,
+                  type: conv.type,
+                  name: conv.name,
+                  createdBy: extractId(conv.createdBy),
+                  members: (conv.members ?? []).map((m: any) => extractId(m)),
+                  lastMessageAt: conv.lastMessageAt,
+                },
+                ...prev,
+              ]
+        );
+
+        if (conv.type === 1) {
+          const normalized = normalizeConversation(conv);
+          setGroupChats((prev) =>
+            prev.some((g) => g.id === convId) ? prev : [normalized, ...prev]
+          );
+        }
+
+        const creatorId = extractId(conv.createdBy);
+        if (creatorId && creatorId !== userId && activeChatRef.current?.id !== convId) {
+          setUnreadConversationIds((prev) => (prev.includes(convId) ? prev : [...prev, convId]));
+        }
+      };
+
+      const handleConversationUpdated = (payload: any) => {
+        const conv = payload?.conversation;
+        const convId = extractId(payload?.conversationId) || extractId(conv?._id);
+        if (!convId) return;
+
+        if (conv) {
+          setConversationRecords((prev) =>
+            prev.map((c) =>
+              c.id === convId
+                ? {
+                    ...c,
+                    name: conv.name ?? c.name,
+                    members: Array.isArray(conv.members)
+                      ? conv.members.map((m: any) => extractId(m))
+                      : c.members,
+                  }
+                : c
+            )
+          );
+        }
+
+        setGroupChats((prev) =>
+          prev.map((g) => {
+            if (g.id !== convId) return g;
+            const nextName = conv?.name || g.name;
+            return {
+              ...g,
+              name: nextName,
+              avatarText: (nextName.trim().charAt(0) || 'G').toUpperCase(),
+              members: Array.isArray(conv?.members)
+                ? conv.members.map((m: any) => ({
+                    id: extractId(m),
+                    username: m?.username ?? 'Unknown User',
+                    nickname: m?.nickname,
+                  }))
+                : g.members,
+            };
+          })
+        );
+
+        setActiveChat((prev) =>
+          prev && prev.id === convId && conv?.name ? { ...prev, name: conv.name } : prev
+        );
+      };
+
+      const handleConversationDeleted = (payload: any) => {
+        const convId = extractId(payload?.conversationId);
+        if (!convId) return;
+
+        setGroupChats((prev) => prev.filter((g) => g.id !== convId));
+        setConversationRecords((prev) => prev.filter((c) => c.id !== convId));
+        setUnreadConversationIds((prev) => prev.filter((id) => id !== convId));
+        setSelectedRailId((prev) => (prev === convId ? 'dm' : prev));
+
+        if (activeChatRef.current?.id === convId) {
+          setLiveMessages([]);
+          setActiveChat(null);
+        }
+      };
+
+      const handleMemberLeft = (payload: any) => {
+        const convId = extractId(payload?.conversationId);
+        const leftUserId = extractId(payload?.userId);
+        if (!convId) return;
+
+        if (leftUserId === userId) {
+          setGroupChats((prev) => prev.filter((g) => g.id !== convId));
+          setConversationRecords((prev) => prev.filter((c) => c.id !== convId));
+          setUnreadConversationIds((prev) => prev.filter((id) => id !== convId));
+          setSelectedRailId((prev) => (prev === convId ? 'dm' : prev));
+          if (activeChatRef.current?.id === convId) {
+            setLiveMessages([]);
+            setActiveChat(null);
+          }
+          return;
+        }
+
+        setGroupChats((prev) =>
+          prev.map((g) =>
+            g.id === convId
+              ? { ...g, members: g.members.filter((m) => m.id !== leftUserId) }
+              : g
+          )
+        );
+      };
+
+      const handlePresenceOnline = (payload: any) => {
+        const targetId = extractId(payload);
+        if (!targetId) return;
+        hasPresenceSyncRef.current = true;
+        setOnlineUserIds((prev) => (prev.includes(targetId) ? prev : [...prev, targetId]));
+      };
+
+      const handlePresenceOffline = (payload: any) => {
+        const targetId = extractId(payload);
+        if (!targetId) return;
+        hasPresenceSyncRef.current = true;
+        setOnlineUserIds((prev) => prev.filter((id) => id !== targetId));
+      };
+
+      const handlePresenceSnapshot = (payload: any) => {
+        const rawList = Array.isArray(payload)
+          ? payload
+          : Array.isArray(payload?.onlineUserIds)
+            ? payload.onlineUserIds
+            : Array.isArray(payload?.userIds)
+              ? payload.userIds
+              : [];
+        const ids = rawList.map((item: any) => extractId(item)).filter(Boolean);
+        hasPresenceSyncRef.current = true;
+        setOnlineUserIds(Array.from(new Set(ids)));
+      };
+
+      socket.on('presence:online', handlePresenceOnline);
+      socket.on('presence:offline', handlePresenceOffline);
+      socket.on('presence:list', handlePresenceSnapshot);
+      socket.on('presence:sync', handlePresenceSnapshot);
+
+      socket.on('message:new', handleNewMessage);
+      socket.on('friends:updated', handleFriendsUpdated);
+      socket.on('conversation:created', handleConversationCreated);
+      socket.on('conversation:updated', handleConversationUpdated);
+      socket.on('conversation:deleted', handleConversationDeleted);
+      socket.on('conversation:member-left', handleMemberLeft);
+    };
+
+    void connectSocket();
+
+    return () => {
+      cancelled = true;
+      if (socket) {
+        socket.disconnect();
+      }
+      if (socketRef.current === socket) {
+        socketRef.current = null;
+      }
+    };
+  }, [currentUser?._id, mapApiMessage, normalizeConversation, scrollChatToBottom]);
 
   useEffect(() => {
     if (!showSettingsModal) return;
-    void passkeysAvailable().then(async (available) => {
-      setPasskeyReady(available);
-      if (available) setSavedPasskeys(await listPasskeys());
-    }).catch(() => setPasskeyReady(false));
+    void passkeysAvailable()
+      .then(async (available) => {
+        setPasskeyReady(available);
+        if (available) setSavedPasskeys(await listPasskeys());
+      })
+      .catch(() => setPasskeyReady(false));
   }, [showSettingsModal]);
 
   const handlePasskeyAction = async () => {
@@ -425,6 +821,10 @@ export default function DashboardScreen() {
   };
 
   const handleLogout = async () => {
+    if (socketRef.current) {
+      socketRef.current.disconnect();
+      socketRef.current = null;
+    }
     try {
       await apiRequest('/auth/logout', { method: 'POST' });
     } catch (error) {
@@ -437,11 +837,41 @@ export default function DashboardScreen() {
   };
 
   const markConversationRead = async (conversationId: string) => {
-    await AsyncStorage.setItem(`harmony:last-read:${currentUser?._id}:${conversationId}`, new Date().toISOString());
+    if (conversationId.startsWith('blocked-dm:')) return;
+    await AsyncStorage.setItem(
+      `harmony:last-read:${currentUser?._id}:${conversationId}`,
+      new Date().toISOString()
+    );
     setUnreadConversationIds((previous) => previous.filter((id) => id !== conversationId));
   };
 
   const handleOpenDM = async (friend: Friend) => {
+    const isFriendBlocked = Boolean(friend.isBlocked) || blockedUserIdsRef.current.has(friend.id);
+    if (isFriendBlocked) {
+      const existingConv = conversationRecords.find(
+        (record) => record.type === 0 && record.members.includes(friend.id)
+      );
+      const dmId = existingConv?.id || `blocked-dm:${friend.id}`;
+      keepScrolledToBottomRef.current = true;
+      setLiveMessages([]);
+      setActiveChat({
+        type: 'dm',
+        id: dmId,
+        name: friend.name,
+        peerId: friend.id,
+        isBlocked: true,
+      });
+      if (existingConv?.id) {
+        try {
+          await markConversationRead(existingConv.id);
+          await loadConversationMessages(existingConv.id);
+        } catch {
+          // Ignore message load errors when blocked
+        }
+      }
+      return;
+    }
+
     try {
       const payload = await apiRequest<any>('/conversations/dm', {
         method: 'POST',
@@ -450,18 +880,28 @@ export default function DashboardScreen() {
       const conversation = payload.conversation;
       if (!conversation?._id) throw new Error('The server did not return this conversation.');
       const conversationId = String(conversation._id);
+      keepScrolledToBottomRef.current = true;
       setLiveMessages([]);
       setConversationRecords((previous) =>
         previous.some((item) => item.id === conversationId)
           ? previous
-          : [...previous, {
-              id: conversationId,
-              type: 0,
-              members: (conversation.members ?? []).map((member: any) => String(member?._id ?? member)),
-              lastMessageAt: conversation.lastMessageAt,
-            }]
+          : [
+              ...previous,
+              {
+                id: conversationId,
+                type: 0,
+                members: (conversation.members ?? []).map((member: any) => extractId(member)),
+                lastMessageAt: conversation.lastMessageAt,
+              },
+            ]
       );
-      setActiveChat({ type: 'dm', id: conversationId, name: friend.name, isBlocked: friend.isBlocked });
+      setActiveChat({
+        type: 'dm',
+        id: conversationId,
+        name: friend.name,
+        peerId: friend.id,
+        isBlocked: false,
+      });
       await markConversationRead(conversationId);
       await loadConversationMessages(conversationId);
     } catch (error) {
@@ -470,12 +910,14 @@ export default function DashboardScreen() {
   };
 
   const handleOpenGroup = async (group: GroupChat) => {
+    keepScrolledToBottomRef.current = true;
     setLiveMessages([]);
     setActiveChat({
       type: 'group',
       id: group.id,
       name: group.name,
       channel: 'general',
+      isBlocked: false,
     });
     try {
       await markConversationRead(group.id);
@@ -487,7 +929,14 @@ export default function DashboardScreen() {
 
   const handleSendMessage = async () => {
     const content = messageInput.trim();
-    if (!content || !activeChat || activeChat.type === 'admin-chat' || activeChat.isBlocked) return;
+    if (!content || !activeChat) return;
+    const isBlockedCurrentDm =
+      activeChat.type === 'dm' &&
+      Boolean(
+        activeChat.isBlocked ||
+          (activeChat.peerId && blockedUserIdsRef.current.has(activeChat.peerId))
+      );
+    if (isBlockedCurrentDm) return;
     try {
       const payload = await apiRequest<any>(`/conversations/${activeChat.id}/messages`, {
         method: 'POST',
@@ -498,15 +947,23 @@ export default function DashboardScreen() {
       const newMessage: Message = {
         id: String(message._id),
         _id: String(message._id),
-        senderId: String(message.sender?._id ?? message.sender ?? currentUser?._id ?? ''),
-        sender: messageDisplayName(message) || currentUser?.nickname || currentUser?.username || 'You',
+        senderId: extractId(message.sender) || extractId(currentUser?._id),
+        sender:
+          messageDisplayName(message) ||
+          currentUser?.nickname ||
+          currentUser?.username ||
+          'You',
         text: message.content ?? content,
         timestamp: formatTimestamp(message.createdAt),
         createdAt: message.createdAt,
         isRemoved: message.isRemoved === true,
       };
-      setLiveMessages((previous) => [...previous, newMessage]);
+      keepScrolledToBottomRef.current = true;
+      setLiveMessages((previous) =>
+        previous.some((m) => m.id === newMessage.id) ? previous : [...previous, newMessage]
+      );
       setMessageInput('');
+      scrollChatToBottom(true);
       await markConversationRead(activeChat.id);
     } catch (error) {
       setDashboardMessage(handleRequestError(error, 'Could not send this message.'));
@@ -523,9 +980,10 @@ export default function DashboardScreen() {
     setFriendRequestMessage('');
     try {
       const search = await apiRequest<any>(`/users/search?q=${encodeURIComponent(username)}`);
-      const match = (search.users ?? []).find((user: any) =>
-        user.username?.toLowerCase() === username.toLowerCase() &&
-        String(user._id) !== String(currentUser?._id)
+      const match = (search.users ?? []).find(
+        (user: any) =>
+          user.username?.toLowerCase() === username.toLowerCase() &&
+          extractId(user._id) !== extractId(currentUser?._id)
       );
       if (!match) throw new Error('No matching username found.');
       await apiRequest('/friends/requests', {
@@ -557,12 +1015,19 @@ export default function DashboardScreen() {
 
   const handleRemoveFriend = async () => {
     if (!friendToRemove) return;
+    const removedId = friendToRemove.id;
+    blockedUserIdsRef.current.delete(removedId);
     setFriendActionLoading(true);
     setFriendActionMessage('');
     try {
       await apiRequest(`/friends/${friendToRemove.friendshipId}`, { method: 'DELETE' });
       setFriendToRemove(null);
       setProfileFriend(null);
+      setActiveChat((prev) =>
+        prev && prev.type === 'dm' && prev.peerId === removedId
+          ? { ...prev, isBlocked: false }
+          : prev
+      );
       await refreshDashboardData();
     } catch (error) {
       setFriendActionMessage(handleRequestError(error, 'Could not remove this friend.'));
@@ -571,13 +1036,51 @@ export default function DashboardScreen() {
     }
   };
 
-  const handleToggleFriendBlock = () => {
+  const handleToggleFriendBlock = async () => {
     if (!profileFriend) return;
-    const updatedFriend = { ...profileFriend, isBlocked: !profileFriend.isBlocked };
-    setFriends((previous) => previous.map((friend) =>
-      friend.id === updatedFriend.id ? updatedFriend : friend
-    ));
-    setProfileFriend(updatedFriend);
+    const nextBlocked = !profileFriend.isBlocked;
+    const targetId = profileFriend.id;
+
+    if (nextBlocked) {
+      blockedUserIdsRef.current.add(targetId);
+    } else {
+      blockedUserIdsRef.current.delete(targetId);
+    }
+
+    setFriendActionLoading(true);
+    setFriendActionMessage('');
+    try {
+      if (nextBlocked) {
+        await apiRequest('/users/block', {
+          method: 'POST',
+          body: { userId: targetId },
+        });
+      } else {
+        await apiRequest(`/users/block/${targetId}`, {
+          method: 'DELETE',
+        });
+      }
+
+      setFriends((previous) =>
+        previous.map((friend) =>
+          friend.id === targetId ? { ...friend, isBlocked: nextBlocked } : friend
+        )
+      );
+      setProfileFriend((prev) => (prev ? { ...prev, isBlocked: nextBlocked } : null));
+      setActiveChat((prev) =>
+        prev &&
+        prev.type === 'dm' &&
+        (prev.peerId === targetId ||
+          conversationRecords.some((c) => c.id === prev.id && c.members.includes(targetId)))
+          ? { ...prev, peerId: prev.peerId || targetId, isBlocked: nextBlocked }
+          : prev
+      );
+      await refreshFriendData();
+    } catch (error) {
+      setFriendActionMessage(handleRequestError(error, 'Could not update block status.'));
+    } finally {
+      setFriendActionLoading(false);
+    }
   };
 
   const openCreateGroup = async () => {
@@ -621,6 +1124,8 @@ export default function DashboardScreen() {
         {
           id: group.id,
           type: 1,
+          name: group.name,
+          createdBy: group.createdBy,
           members: group.members.map((member) => member.id),
           lastMessageAt: conversation.lastMessageAt,
         },
@@ -636,13 +1141,82 @@ export default function DashboardScreen() {
     }
   };
 
+  const openAddGroupMembers = async (group: GroupChat) => {
+    const currentMemberIds = new Set(group.members.map((m) => m.id));
+    const maxAddable = Math.max(0, 10 - currentMemberIds.size);
+
+    setShowAddMembersModal(true);
+    setSelectedNewMemberIds([]);
+    setAddMembersError('');
+
+    if (maxAddable === 0) {
+      setAddableUsers([]);
+      setAddMembersError('This group already has the maximum of 10 members.');
+      return;
+    }
+
+    setAddMembersLoading(true);
+    try {
+      const payload = await apiRequest<{ users: EligibleUser[] }>('/conversations/eligible-users');
+      const filtered = (payload.users ?? []).filter((u) => !currentMemberIds.has(extractId(u._id)));
+      setAddableUsers(filtered);
+    } catch (error) {
+      setAddableUsers([]);
+      setAddMembersError(handleRequestError(error, 'Could not load eligible users.'));
+    } finally {
+      setAddMembersLoading(false);
+    }
+  };
+
+  const handleAddGroupMembers = async () => {
+    const group = groupChats.find((item) => item.id === selectedRailId);
+    if (!group) return;
+
+    const maxAddable = Math.min(9, Math.max(0, 10 - group.members.length));
+    if (selectedNewMemberIds.length < 1 || selectedNewMemberIds.length > maxAddable) {
+      setAddMembersError(`Select 1–${maxAddable} member(s) to add.`);
+      return;
+    }
+
+    setAddingMembers(true);
+    setAddMembersError('');
+    try {
+      const payload = await apiRequest<any>(`/conversations/${group.id}/members`, {
+        method: 'POST',
+        body: { memberIds: selectedNewMemberIds },
+      });
+      const updatedConv = payload?.conversation;
+      if (updatedConv) {
+        const normalized = normalizeConversation(updatedConv);
+        setGroupChats((prev) => prev.map((g) => (g.id === group.id ? normalized : g)));
+        setConversationRecords((prev) =>
+          prev.map((c) =>
+            c.id === group.id
+              ? {
+                  ...c,
+                  name: normalized.name,
+                  members: normalized.members.map((m) => m.id),
+                }
+              : c
+          )
+        );
+      }
+      setSelectedNewMemberIds([]);
+      setShowAddMembersModal(false);
+    } catch (error) {
+      setAddMembersError(handleRequestError(error, 'Could not add members to this group.'));
+    } finally {
+      setAddingMembers(false);
+    }
+  };
+
   const handleGroupAction = async () => {
     const group = groupChats.find((item) => item.id === selectedRailId);
     if (!group) return;
     setGroupActionLoading(true);
     setGroupActionError('');
     try {
-      const isCreator = group.createdBy === String(currentUser?._id);
+      const isCreator = group.createdBy === extractId(currentUser?._id);
       await apiRequest(`/conversations/${group.id}${isCreator ? '' : '/leave'}`, {
         method: isCreator ? 'DELETE' : 'POST',
       });
@@ -720,11 +1294,16 @@ export default function DashboardScreen() {
         method: 'PATCH',
         body: { status: nextStatus },
       });
-      setAdminUsersList((previous) => previous.map((item) =>
-        item.id === user.id
-          ? { ...item, status: nextStatus === 0 ? 'Disabled' as const : 'Active' as const }
-          : item
-      ));
+      setAdminUsersList((previous) =>
+        previous.map((item) =>
+          item.id === user.id
+            ? {
+                ...item,
+                status: nextStatus === 0 ? ('Disabled' as const) : ('Active' as const),
+              }
+            : item
+        )
+      );
     } catch (error) {
       setAdminMessage(handleRequestError(error, 'Could not update this account status.'));
     } finally {
@@ -766,17 +1345,23 @@ export default function DashboardScreen() {
     setAdminFormLoading(true);
     setAdminMessage('');
     try {
-      const result = await apiRequest<{ user: any; message?: string }>(`/admin/users/${editingAdminUser.id}`, {
-        method: 'PATCH',
-        body: {
-          username,
-          nickname,
-          email,
-          status: adminEditForm.role === 'System Admin'
-            ? 2
-            : editingAdminUser.status === 'Disabled' ? 0 : 1,
-        },
-      });
+      const result = await apiRequest<{ user: any; message?: string }>(
+        `/admin/users/${editingAdminUser.id}`,
+        {
+          method: 'PATCH',
+          body: {
+            username,
+            nickname,
+            email,
+            status:
+              adminEditForm.role === 'System Admin'
+                ? 2
+                : editingAdminUser.status === 'Disabled'
+                  ? 0
+                  : 1,
+          },
+        }
+      );
       setEditingAdminUser(null);
       await refreshAdminData();
       setAdminMessage(`Success: ${result.message || 'Account updated.'}`);
@@ -849,7 +1434,13 @@ export default function DashboardScreen() {
         },
       });
       setShowCreateAdminModal(false);
-      setNewAdminForm({ username: '', nickname: '', email: '', password: '', confirmPassword: '' });
+      setNewAdminForm({
+        username: '',
+        nickname: '',
+        email: '',
+        password: '',
+        confirmPassword: '',
+      });
       await refreshAdminData();
       setAdminMessage(`Success: ${result.message}`);
     } catch (error) {
@@ -862,7 +1453,8 @@ export default function DashboardScreen() {
 
   const toggleAllRegularUsers = async () => {
     const regularUsers = adminUsersList.filter((user) => user.role !== 'System Admin');
-    const allDisabled = regularUsers.length > 0 && regularUsers.every((user) => user.status === 'Disabled');
+    const allDisabled =
+      regularUsers.length > 0 && regularUsers.every((user) => user.status === 'Disabled');
     setBulkStatusLoading(true);
     setAdminMessage('');
     try {
@@ -871,7 +1463,9 @@ export default function DashboardScreen() {
         body: { status: allDisabled ? 1 : 0 },
       });
       await refreshAdminData();
-      setAdminMessage(`Success: All regular users ${allDisabled ? 'enabled' : 'disabled'}.`);
+      setAdminMessage(
+        `Success: All regular users ${allDisabled ? 'enabled' : 'disabled'}.`
+      );
     } catch (error) {
       setAdminMessage(handleRequestError(error, 'Could not update all regular users.'));
     } finally {
@@ -886,9 +1480,9 @@ export default function DashboardScreen() {
         method: 'PATCH',
         body: { decision },
       });
-      setReportedMessages((previous) => previous.map((item) =>
-        item.id === report.id ? { ...item, status: decision } : item
-      ));
+      setReportedMessages((previous) =>
+        previous.map((item) => (item.id === report.id ? { ...item, status: decision } : item))
+      );
       setSelectedReport(null);
     } catch (error) {
       setAdminMessage(handleRequestError(error, 'Could not resolve this report.'));
@@ -903,10 +1497,13 @@ export default function DashboardScreen() {
     setReportLoading(true);
     setReportMessage('');
     try {
-      await apiRequest(`/conversations/${activeChat.id}/messages/${reportingMessage._id}/reports`, {
-        method: 'POST',
-        body: { reason: reportReason.trim() },
-      });
+      await apiRequest(
+        `/conversations/${activeChat.id}/messages/${reportingMessage._id}/reports`,
+        {
+          method: 'POST',
+          body: { reason: reportReason.trim() },
+        }
+      );
       setReportingMessage(null);
       setReportReason('');
       setReportMessage('');
@@ -922,9 +1519,13 @@ export default function DashboardScreen() {
     if (!message._id) return;
     try {
       await apiRequest(`/admin/messages/${message._id}`, { method: 'DELETE' });
-      setLiveMessages((previous) => previous.map((item) =>
-        item._id === message._id ? { ...item, isRemoved: true, text: 'Message removed by an admin' } : item
-      ));
+      setLiveMessages((previous) =>
+        previous.map((item) =>
+          item._id === message._id
+            ? { ...item, isRemoved: true, text: 'Message removed by an admin' }
+            : item
+        )
+      );
       if (currentUser?.status === 2) await refreshAdminData();
     } catch (error) {
       setDashboardMessage(handleRequestError(error, 'Could not remove this message.'));
@@ -935,31 +1536,33 @@ export default function DashboardScreen() {
     if (!currentUser?._id || conversationRecords.length === 0) return;
     let cancelled = false;
     const checkUnread = async () => {
-      const results = await Promise.all(conversationRecords.map(async (conversation) => {
-        const key = `harmony:last-read:${currentUser._id}:${conversation.id}`;
-        if (activeChat?.id === conversation.id) {
-          await AsyncStorage.setItem(key, new Date().toISOString());
-          return { id: conversation.id, unread: false };
-        }
-        let readAt = await AsyncStorage.getItem(key);
-        if (!readAt) {
-          readAt = conversation.lastMessageAt || new Date().toISOString();
-          await AsyncStorage.setItem(key, readAt);
-          return { id: conversation.id, unread: false };
-        }
-        try {
-          const payload = await apiRequest<any>(
-            `/conversations/${conversation.id}/messages?after=${encodeURIComponent(readAt)}`
-          );
-          const hasIncoming = (payload.messages ?? []).some((message: any) =>
-            String(message.sender?._id ?? message.sender) !== String(currentUser._id)
-          );
-          return { id: conversation.id, unread: hasIncoming };
-        } catch (error) {
-          setDashboardMessage(handleRequestError(error, 'Could not refresh unread messages.'));
-          return { id: conversation.id, unread: null };
-        }
-      }));
+      const results = await Promise.all(
+        conversationRecords.map(async (conversation) => {
+          const key = `harmony:last-read:${currentUser._id}:${conversation.id}`;
+          if (activeChat?.id === conversation.id) {
+            await AsyncStorage.setItem(key, new Date().toISOString());
+            return { id: conversation.id, unread: false };
+          }
+          let readAt = await AsyncStorage.getItem(key);
+          if (!readAt) {
+            readAt = conversation.lastMessageAt || new Date().toISOString();
+            await AsyncStorage.setItem(key, readAt);
+            return { id: conversation.id, unread: false };
+          }
+          try {
+            const payload = await apiRequest<any>(
+              `/conversations/${conversation.id}/messages?after=${encodeURIComponent(readAt)}`
+            );
+            const hasIncoming = (payload.messages ?? []).some(
+              (message: any) => extractId(message.sender) !== extractId(currentUser._id)
+            );
+            return { id: conversation.id, unread: hasIncoming };
+          } catch (error) {
+            setDashboardMessage(handleRequestError(error, 'Could not refresh unread messages.'));
+            return { id: conversation.id, unread: null };
+          }
+        })
+      );
       if (cancelled) return;
       setUnreadConversationIds((previous) => {
         const unread = new Set(previous);
@@ -971,26 +1574,40 @@ export default function DashboardScreen() {
       });
     };
     void checkUnread();
-    const intervalId = setInterval(() => void checkUnread(), 15000);
+    const intervalId = setInterval(() => void checkUnread(), 30000);
     return () => {
       cancelled = true;
       clearInterval(intervalId);
     };
-  }, [currentUser?._id, conversationRecords, activeChat?.id]);
+  }, [currentUser?._id, conversationRecords, activeChat?.id, handleRequestError]);
 
-  const filteredReports = reportedMessages.filter((report) =>
-    (adminReportFilter === 'all' || report.status === adminReportFilter) &&
-    `${report.user} ${report.reportedBy} ${report.channel} ${report.reason} ${report.content}`
-      .toLowerCase()
-      .includes(adminReportSearch.trim().toLowerCase())
+  const filteredReports = reportedMessages.filter(
+    (report) =>
+      (adminReportFilter === 'all' || report.status === adminReportFilter) &&
+      `${report.user} ${report.reportedBy} ${report.channel} ${report.reason} ${report.content}`
+        .toLowerCase()
+        .includes(adminReportSearch.trim().toLowerCase())
   );
 
   // =========================================================================
-  // VIEW 1: FULL-SCREEN ACTIVE CHAT OR ADMIN CHAT
+  // VIEW 1: FULL-SCREEN ACTIVE CHAT (DM OR GROUP)
   // =========================================================================
   if (activeChat) {
-    const isAdminChat = activeChat.type === 'admin-chat';
-    const currentMessages = isAdminChat ? adminChatMessages : liveMessages;
+    const matchedActiveFriend =
+      activeChat.type === 'dm'
+        ? friends.find(
+            (f) =>
+              (activeChat.peerId && f.id === activeChat.peerId) ||
+              (!activeChat.peerId && f.name === activeChat.name)
+          )
+        : undefined;
+    const isBlockedDm =
+      activeChat.type === 'dm' &&
+      Boolean(
+        activeChat.isBlocked ||
+          matchedActiveFriend?.isBlocked ||
+          (activeChat.peerId && blockedUserIdsRef.current.has(activeChat.peerId))
+      );
 
     return (
       <SafeAreaView style={styles.safeArea}>
@@ -1005,26 +1622,47 @@ export default function DashboardScreen() {
 
             <View style={{ flex: 1 }}>
               <Text style={styles.chatHeaderTitle} numberOfLines={1}>
-                {isAdminChat ? '🔒 #admin-lounge' : activeChat.type === 'dm' ? `@ ${activeChat.name}${activeChat.isBlocked ? ' (Blocked)' : ''}` : `# ${activeChat.channel}`}
+                {activeChat.type === 'dm'
+                  ? `@ ${activeChat.name}${isBlockedDm ? ' (Blocked)' : ''}`
+                  : `# ${activeChat.channel || 'general'}`}
               </Text>
-              {activeChat.type === 'group' && <Text style={styles.chatHeaderSubtitle}>{activeChat.name}</Text>}
+              {activeChat.type === 'group' && (
+                <Text style={styles.chatHeaderSubtitle}>{activeChat.name}</Text>
+              )}
             </View>
           </View>
 
-          {dashboardMessage ? (
-            <Text style={{ color: '#f0b232', paddingHorizontal: 16, paddingTop: 8 }}>{dashboardMessage}</Text>
+          {activeChat.type === 'group' && dashboardMessage ? (
+            <Text style={{ color: '#f0b232', paddingHorizontal: 16, paddingTop: 8 }}>
+              {dashboardMessage}
+            </Text>
           ) : null}
-          {activeChat.type === 'dm' && activeChat.isBlocked ? (
-            <Text style={{ color: '#f23f43', paddingHorizontal: 16, paddingVertical: 8, textAlign: 'center' }}>
+          {isBlockedDm ? (
+            <Text
+              style={{
+                color: '#f23f43',
+                paddingHorizontal: 16,
+                paddingVertical: 8,
+                textAlign: 'center',
+              }}
+            >
               You have blocked this user. Messages cannot be sent or received.
             </Text>
           ) : null}
 
           <FlatList
-            data={currentMessages}
+            ref={chatListRef}
+            data={liveMessages}
             keyExtractor={(item) => item.id}
             contentContainerStyle={styles.chatFeedContent}
-            ListEmptyComponent={<Text style={styles.emptyChatText}>No messages here yet. Say hello!</Text>}
+            onContentSizeChange={() => {
+              if (keepScrolledToBottomRef.current) {
+                scrollChatToBottom(false);
+              }
+            }}
+            ListEmptyComponent={
+              <Text style={styles.emptyChatText}>No messages here yet. Say hello!</Text>
+            }
             renderItem={({ item }) => (
               <View>
                 <View style={styles.messageRow}>
@@ -1036,12 +1674,17 @@ export default function DashboardScreen() {
                       <Text style={styles.messageSender}>{item.sender}</Text>
                       <Text style={styles.messageTime}>{item.timestamp}</Text>
                     </View>
-                    <Text style={[styles.messageBody, item.isRemoved && { color: '#f23f43', fontStyle: 'italic' }]}>
+                    <Text
+                      style={[
+                        styles.messageBody,
+                        item.isRemoved && { color: '#f23f43', fontStyle: 'italic' },
+                      ]}
+                    >
                       {item.isRemoved ? 'Message removed by an admin' : item.text}
                     </Text>
                   </View>
                 </View>
-                {!item.isRemoved && !isAdminChat && (
+                {!item.isRemoved && (
                   <View style={{ flexDirection: 'row', gap: 8, marginLeft: 50, marginBottom: 12 }}>
                     <TouchableOpacity
                       onPress={() => {
@@ -1054,7 +1697,10 @@ export default function DashboardScreen() {
                       <Text style={{ color: '#fff', fontSize: 11 }}>Report</Text>
                     </TouchableOpacity>
                     {currentUser?.status === 2 && (
-                      <TouchableOpacity onPress={() => void handleRemoveMessage(item)} style={[styles.adminActionBtn, { backgroundColor: '#f23f43' }]}>
+                      <TouchableOpacity
+                        onPress={() => void handleRemoveMessage(item)}
+                        style={[styles.adminActionBtn, { backgroundColor: '#f23f43' }]}
+                      >
                         <Text style={{ color: '#fff', fontSize: 11 }}>Remove</Text>
                       </TouchableOpacity>
                     )}
@@ -1067,15 +1713,23 @@ export default function DashboardScreen() {
           <View style={[styles.chatInputWrapper, Platform.OS === 'android' && { marginBottom: 55 }]}>
             <TextInput
               style={styles.chatTextInput}
-              placeholder={isAdminChat ? 'Message #admin-lounge' : `Message #${activeChat.channel || activeChat.name}`}
+              placeholder={
+                isBlockedDm
+                  ? 'Cannot send messages to a blocked user'
+                  : `Message #${activeChat.channel || activeChat.name}`
+              }
               placeholderTextColor="#949ba4"
               value={messageInput}
               onChangeText={setMessageInput}
-              onSubmitEditing={handleSendMessage}
+              onSubmitEditing={() => void handleSendMessage()}
               returnKeyType="send"
-              editable={!isAdminChat && !activeChat.isBlocked}
+              editable={!isBlockedDm}
             />
-            <TouchableOpacity onPress={() => void handleSendMessage()} style={styles.sendButton} disabled={isAdminChat || activeChat.isBlocked}>
+            <TouchableOpacity
+              onPress={() => void handleSendMessage()}
+              style={[styles.sendButton, isBlockedDm && { backgroundColor: '#3f4147' }]}
+              disabled={isBlockedDm}
+            >
               <Text style={styles.sendButtonText}>Send</Text>
             </TouchableOpacity>
           </View>
@@ -1094,13 +1748,21 @@ export default function DashboardScreen() {
                 onChangeText={setReportReason}
                 maxLength={500}
               />
-              {reportMessage ? <Text style={{ color: '#f23f43', marginBottom: 10 }}>{reportMessage}</Text> : null}
+              {reportMessage ? (
+                <Text style={{ color: '#f23f43', marginBottom: 10 }}>{reportMessage}</Text>
+              ) : null}
               <View style={styles.modalActions}>
                 <TouchableOpacity onPress={() => setReportingMessage(null)} disabled={reportLoading}>
                   <Text style={styles.modalCancel}>Cancel</Text>
                 </TouchableOpacity>
-                <TouchableOpacity onPress={() => void handleReportMessage()} style={styles.modalConfirm} disabled={reportLoading}>
-                  <Text style={styles.modalConfirmText}>{reportLoading ? 'Sending…' : 'Submit report'}</Text>
+                <TouchableOpacity
+                  onPress={() => void handleReportMessage()}
+                  style={styles.modalConfirm}
+                  disabled={reportLoading}
+                >
+                  <Text style={styles.modalConfirmText}>
+                    {reportLoading ? 'Sending…' : 'Submit report'}
+                  </Text>
                 </TouchableOpacity>
               </View>
             </View>
@@ -1111,24 +1773,22 @@ export default function DashboardScreen() {
   }
 
   // =========================================================================
-  // VIEW 2: ADMIN DASHBOARD
+  // VIEW 2: ADMIN DASHBOARD (USERS & REPORTS ONLY — ADMIN CHAT REMOVED)
   // =========================================================================
   if (selectedRailId === 'admin' && currentUser?.status === 2) {
-    const filteredAdminUsers = adminUsersList.filter(
-      (user) => {
-        const matchesSearch =
-          user.name.toLowerCase().includes(adminUserSearch.toLowerCase()) ||
-          user.username.toLowerCase().includes(adminUserSearch.toLowerCase()) ||
-          user.email.toLowerCase().includes(adminUserSearch.toLowerCase()) ||
-          user.id.includes(adminUserSearch);
-        const matchesFilter =
-          adminUserFilter === 'all' ||
-          (adminUserFilter === 'active' && user.status === 'Active') ||
-          (adminUserFilter === 'disabled' && user.status === 'Disabled') ||
-          (adminUserFilter === 'admin' && user.role === 'System Admin');
-        return matchesSearch && matchesFilter;
-      }
-    );
+    const filteredAdminUsers = adminUsersList.filter((user) => {
+      const matchesSearch =
+        user.name.toLowerCase().includes(adminUserSearch.toLowerCase()) ||
+        user.username.toLowerCase().includes(adminUserSearch.toLowerCase()) ||
+        user.email.toLowerCase().includes(adminUserSearch.toLowerCase()) ||
+        user.id.includes(adminUserSearch);
+      const matchesFilter =
+        adminUserFilter === 'all' ||
+        (adminUserFilter === 'active' && user.status === 'Active') ||
+        (adminUserFilter === 'disabled' && user.status === 'Disabled') ||
+        (adminUserFilter === 'admin' && user.role === 'System Admin');
+      return matchesSearch && matchesFilter;
+    });
     const regularAdminUsers = adminUsersList.filter((user) => user.role !== 'System Admin');
     const allRegularUsersDisabled =
       regularAdminUsers.length > 0 &&
@@ -1145,7 +1805,11 @@ export default function DashboardScreen() {
 
             <TouchableOpacity
               onPress={() => setSelectedRailId('admin')}
-              style={[styles.railIconBox, styles.railIconBoxActive, { backgroundColor: '#f23f43' }]}
+              style={[
+                styles.railIconBox,
+                styles.railIconBoxActive,
+                { backgroundColor: '#f23f43' },
+              ]}
             >
               <Text style={{ fontSize: 18 }}>🛡️</Text>
             </TouchableOpacity>
@@ -1186,28 +1850,54 @@ export default function DashboardScreen() {
                 onPress={() => setAdminTab('users')}
                 style={[styles.adminTabBtn, adminTab === 'users' && styles.adminTabActive]}
               >
-                <Text style={{ color: '#fff', fontWeight: 'bold', fontSize: 11 }}>👥 User Management ({adminUsersList.length})</Text>
+                <Text style={{ color: '#fff', fontWeight: 'bold', fontSize: 11 }}>
+                  👥 User Management ({adminUsersList.length})
+                </Text>
               </TouchableOpacity>
 
               <TouchableOpacity
                 onPress={() => setAdminTab('reports')}
-                style={[styles.adminTabBtn, adminTab === 'reports' && styles.adminTabActive, { backgroundColor: adminTab === 'reports' ? '#f23f43' : '#383a40' }]}
+                style={[
+                  styles.adminTabBtn,
+                  adminTab === 'reports' && styles.adminTabActive,
+                  { backgroundColor: adminTab === 'reports' ? '#f23f43' : '#383a40' },
+                ]}
               >
-                <Text style={{ color: '#fff', fontWeight: 'bold', fontSize: 11 }}>🚨 Reported Messages ({reportedMessages.length})</Text>
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                onPress={() => setAdminTab('chat')}
-                style={[styles.adminTabBtn, adminTab === 'chat' && styles.adminTabActive, { backgroundColor: adminTab === 'chat' ? '#5865F2' : '#383a40' }]}
-              >
-                <Text style={{ color: '#fff', fontWeight: 'bold', fontSize: 12 }}>💬 Admin Chat unavailable</Text>
+                <Text style={{ color: '#fff', fontWeight: 'bold', fontSize: 11 }}>
+                  🚨 Reported Messages ({reportedMessages.length})
+                </Text>
               </TouchableOpacity>
             </View>
 
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-              {adminMessage ? <Text style={{ color: adminMessage.startsWith('Success:') ? '#23a55a' : '#f23f43', flex: 1, marginRight: 8 }}>{adminMessage}</Text> : <View />}
-              <TouchableOpacity onPress={() => void handleAdminRefresh()} disabled={adminLoading} style={styles.adminActionBtn}>
-                <Text style={{ color: '#fff', fontSize: 12 }}>{adminLoading ? 'Refreshing…' : 'Refresh'}</Text>
+            <View
+              style={{
+                flexDirection: 'row',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                marginBottom: 8,
+              }}
+            >
+              {adminMessage ? (
+                <Text
+                  style={{
+                    color: adminMessage.startsWith('Success:') ? '#23a55a' : '#f23f43',
+                    flex: 1,
+                    marginRight: 8,
+                  }}
+                >
+                  {adminMessage}
+                </Text>
+              ) : (
+                <View />
+              )}
+              <TouchableOpacity
+                onPress={() => void handleAdminRefresh()}
+                disabled={adminLoading}
+                style={styles.adminActionBtn}
+              >
+                <Text style={{ color: '#fff', fontSize: 12 }}>
+                  {adminLoading ? 'Refreshing…' : 'Refresh'}
+                </Text>
               </TouchableOpacity>
             </View>
 
@@ -1215,7 +1905,8 @@ export default function DashboardScreen() {
             {adminTab === 'users' && (
               <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 80 }}>
                 <Text style={{ color: '#949ba4', fontSize: 12, marginBottom: 10 }}>
-                  Admin-created accounts must verify their email before signing in. Bulk status changes apply to regular accounts only.
+                  Admin-created accounts must verify their email before signing in. Bulk status
+                  changes apply to regular accounts only.
                 </Text>
                 <View style={styles.adminSearchBox}>
                   <TextInput
@@ -1231,9 +1922,14 @@ export default function DashboardScreen() {
                     <TouchableOpacity
                       key={filter}
                       onPress={() => setAdminUserFilter(filter)}
-                      style={[styles.adminActionBtn, adminUserFilter === filter && styles.adminTabActive]}
+                      style={[
+                        styles.adminActionBtn,
+                        adminUserFilter === filter && styles.adminTabActive,
+                      ]}
                     >
-                      <Text style={{ color: '#fff', fontSize: 10, textTransform: 'capitalize' }}>{filter}</Text>
+                      <Text style={{ color: '#fff', fontSize: 10, textTransform: 'capitalize' }}>
+                        {filter}
+                      </Text>
                     </TouchableOpacity>
                   ))}
                 </View>
@@ -1241,10 +1937,20 @@ export default function DashboardScreen() {
                   <TouchableOpacity
                     onPress={() => void toggleAllRegularUsers()}
                     disabled={bulkStatusLoading || regularAdminUsers.length === 0}
-                    style={[styles.adminActionBtn, { backgroundColor: allRegularUsersDisabled ? '#23a55a' : '#f23f43', opacity: bulkStatusLoading || regularAdminUsers.length === 0 ? 0.6 : 1 }]}
+                    style={[
+                      styles.adminActionBtn,
+                      {
+                        backgroundColor: allRegularUsersDisabled ? '#23a55a' : '#f23f43',
+                        opacity: bulkStatusLoading || regularAdminUsers.length === 0 ? 0.6 : 1,
+                      },
+                    ]}
                   >
                     <Text style={{ color: '#fff', fontSize: 11, fontWeight: 'bold' }}>
-                      {bulkStatusLoading ? 'Updating…' : allRegularUsersDisabled ? 'Enable All' : 'Disable All'}
+                      {bulkStatusLoading
+                        ? 'Updating…'
+                        : allRegularUsersDisabled
+                          ? 'Enable All'
+                          : 'Disable All'}
                     </Text>
                   </TouchableOpacity>
                   <TouchableOpacity
@@ -1254,44 +1960,101 @@ export default function DashboardScreen() {
                     }}
                     style={[styles.adminActionBtn, { backgroundColor: '#5865F2' }]}
                   >
-                    <Text style={{ color: '#fff', fontSize: 11, fontWeight: 'bold' }}>Add Admin</Text>
+                    <Text style={{ color: '#fff', fontSize: 11, fontWeight: 'bold' }}>
+                      Add Admin
+                    </Text>
                   </TouchableOpacity>
                 </View>
 
-                {adminLoading ? <Text style={{ color: '#949ba4', textAlign: 'center', marginTop: 24 }}>Loading users…</Text> : null}
+                {adminLoading ? (
+                  <Text style={{ color: '#949ba4', textAlign: 'center', marginTop: 24 }}>
+                    Loading users…
+                  </Text>
+                ) : null}
                 {!adminLoading && filteredAdminUsers.length === 0 ? (
-                  <Text style={{ color: '#949ba4', textAlign: 'center', marginTop: 24 }}>No users found.</Text>
+                  <Text style={{ color: '#949ba4', textAlign: 'center', marginTop: 24 }}>
+                    No users found.
+                  </Text>
                 ) : null}
                 {filteredAdminUsers.map((u) => (
                   <View key={u.id} style={styles.adminUserCard}>
-                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-                      <Text style={{ color: '#949ba4', fontWeight: 'bold', fontSize: 12 }}>ID: {u.id}</Text>
-                      <View style={[styles.statusPill, { backgroundColor: u.status === 'Disabled' ? '#f23f43' : u.verified ? '#23a55a' : '#f0b232' }]}>
+                    <View
+                      style={{
+                        flexDirection: 'row',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        marginBottom: 4,
+                      }}
+                    >
+                      <Text style={{ color: '#949ba4', fontWeight: 'bold', fontSize: 12 }}>
+                        ID: {u.id}
+                      </Text>
+                      <View
+                        style={[
+                          styles.statusPill,
+                          {
+                            backgroundColor:
+                              u.status === 'Disabled'
+                                ? '#f23f43'
+                                : u.verified
+                                  ? '#23a55a'
+                                  : '#f0b232',
+                          },
+                        ]}
+                      >
                         <Text style={{ color: '#fff', fontSize: 10, fontWeight: 'bold' }}>
-                          {u.status === 'Disabled' ? 'Disabled' : u.verified ? 'Active' : 'Unverified'}
+                          {u.status === 'Disabled'
+                            ? 'Disabled'
+                            : u.verified
+                              ? 'Active'
+                              : 'Unverified'}
                         </Text>
                       </View>
                     </View>
 
                     <Text style={{ color: '#fff', fontWeight: 'bold', fontSize: 16, marginBottom: 4 }}>
-                      {u.name} {u.role === 'System Admin' && <Text style={styles.adminBadge}>ADMIN</Text>}
+                      {u.name}{' '}
+                      {u.role === 'System Admin' && <Text style={styles.adminBadge}>ADMIN</Text>}
                     </Text>
 
-                    <Text style={{ color: '#00a8fc', fontSize: 13 }}>{u.username} • {u.email}</Text>
-                    <Text style={{ color: '#949ba4', fontSize: 12, marginTop: 2 }}>Role: {u.role}</Text>
+                    <Text style={{ color: '#00a8fc', fontSize: 13 }}>
+                      {u.username} • {u.email}
+                    </Text>
+                    <Text style={{ color: '#949ba4', fontSize: 12, marginTop: 2 }}>
+                      Role: {u.role}
+                    </Text>
 
-                    <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 8, marginTop: 10 }}>
-                      <TouchableOpacity onPress={() => openAdminUserEditor(u)} style={styles.adminActionBtn}>
-                        <Text style={{ color: '#fff', fontSize: 12, fontWeight: 'bold' }}>Edit</Text>
+                    <View
+                      style={{
+                        flexDirection: 'row',
+                        justifyContent: 'flex-end',
+                        gap: 8,
+                        marginTop: 10,
+                      }}
+                    >
+                      <TouchableOpacity
+                        onPress={() => openAdminUserEditor(u)}
+                        style={styles.adminActionBtn}
+                      >
+                        <Text style={{ color: '#fff', fontSize: 12, fontWeight: 'bold' }}>
+                          Edit
+                        </Text>
                       </TouchableOpacity>
                       {u.role !== 'System Admin' && (
                         <TouchableOpacity
                           onPress={() => void toggleUserStatus(u)}
                           disabled={adminActionLoadingId === u.id}
-                          style={[styles.adminActionBtn, { backgroundColor: u.status === 'Active' ? '#f23f43' : '#23a55a' }]}
+                          style={[
+                            styles.adminActionBtn,
+                            { backgroundColor: u.status === 'Active' ? '#f23f43' : '#23a55a' },
+                          ]}
                         >
                           <Text style={{ color: '#fff', fontSize: 12, fontWeight: 'bold' }}>
-                            {adminActionLoadingId === u.id ? 'Saving…' : u.status === 'Active' ? 'Disable' : 'Enable'}
+                            {adminActionLoadingId === u.id
+                              ? 'Saving…'
+                              : u.status === 'Active'
+                                ? 'Disable'
+                                : 'Enable'}
                           </Text>
                         </TouchableOpacity>
                       )}
@@ -1318,44 +2081,82 @@ export default function DashboardScreen() {
                     <TouchableOpacity
                       key={filter}
                       onPress={() => setAdminReportFilter(filter)}
-                      style={[styles.adminActionBtn, adminReportFilter === filter && styles.adminTabActive]}
+                      style={[
+                        styles.adminActionBtn,
+                        adminReportFilter === filter && styles.adminTabActive,
+                      ]}
                     >
-                      <Text style={{ color: '#fff', fontSize: 10, textTransform: 'capitalize' }}>{filter}</Text>
+                      <Text style={{ color: '#fff', fontSize: 10, textTransform: 'capitalize' }}>
+                        {filter}
+                      </Text>
                     </TouchableOpacity>
                   ))}
                 </View>
                 {adminLoading ? (
-                  <Text style={{ color: '#949ba4', textAlign: 'center', marginTop: 24 }}>Loading reports…</Text>
+                  <Text style={{ color: '#949ba4', textAlign: 'center', marginTop: 24 }}>
+                    Loading reports…
+                  </Text>
                 ) : filteredReports.length === 0 ? (
-                  <Text style={{ color: '#949ba4', textAlign: 'center', marginTop: 40 }}>No reports found.</Text>
+                  <Text style={{ color: '#949ba4', textAlign: 'center', marginTop: 40 }}>
+                    No reports found.
+                  </Text>
                 ) : (
                   filteredReports.map((r) => (
                     <View key={r.id} style={styles.adminReportCard}>
-                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 6 }}>
-                        <Text style={{ color: '#f23f43', fontWeight: 'bold', fontSize: 13 }}>{r.user} in {r.channel}</Text>
-                        <Text style={{ color: r.status === 'pending' ? '#f0b232' : '#949ba4', fontSize: 11, fontWeight: 'bold' }}>
+                      <View
+                        style={{
+                          flexDirection: 'row',
+                          justifyContent: 'space-between',
+                          marginBottom: 6,
+                        }}
+                      >
+                        <Text style={{ color: '#f23f43', fontWeight: 'bold', fontSize: 13 }}>
+                          {r.user} in {r.channel}
+                        </Text>
+                        <Text
+                          style={{
+                            color: r.status === 'pending' ? '#f0b232' : '#949ba4',
+                            fontSize: 11,
+                            fontWeight: 'bold',
+                          }}
+                        >
                           {r.groupDeleted
                             ? `Group deleted${r.status === 'kept' ? ' • Seen' : r.status === 'pending' ? ' • Needs review' : ''}`
-                            : r.status === 'pending' ? 'Pending' : r.status === 'kept' ? 'Kept' : 'Deleted'}
+                            : r.status === 'pending'
+                              ? 'Pending'
+                              : r.status === 'kept'
+                                ? 'Kept'
+                                : 'Deleted'}
                         </Text>
                       </View>
                       <View style={styles.reportedContentBox}>
-                        <Text style={{ color: '#fff', fontSize: 14 }} numberOfLines={2}>{r.status === 'deleted' ? '[Message removed by administrator]' : r.content}</Text>
+                        <Text style={{ color: '#fff', fontSize: 14 }} numberOfLines={2}>
+                          {r.status === 'deleted' ? '[Message removed by administrator]' : r.content}
+                        </Text>
                       </View>
-                      <Text style={{ color: '#f0b232', fontSize: 11, marginTop: 6 }}>Reason: {r.reason}</Text>
-                      <Text style={{ color: '#949ba4', fontSize: 11, marginTop: 6 }}>Reported by {r.reportedBy} (Report #{r.id})</Text>
+                      <Text style={{ color: '#f0b232', fontSize: 11, marginTop: 6 }}>
+                        Reason: {r.reason}
+                      </Text>
+                      <Text style={{ color: '#949ba4', fontSize: 11, marginTop: 6 }}>
+                        Reported by {r.reportedBy} (Report #{r.id})
+                      </Text>
 
                       <View style={{ flexDirection: 'row', justifyContent: 'flex-end', marginTop: 10 }}>
                         <TouchableOpacity
                           onPress={() => setSelectedReport(r)}
                           style={styles.reviewDetailsBtn}
                         >
-                          <Text style={{ color: '#fff', fontSize: 12, fontWeight: 'bold' }}>Review Details</Text>
+                          <Text style={{ color: '#fff', fontSize: 12, fontWeight: 'bold' }}>
+                            Review Details
+                          </Text>
                         </TouchableOpacity>
                         {r.status === 'pending' && (
                           <TouchableOpacity
                             onPress={() => void handleResolveReport(r, 'kept')}
-                            style={[styles.reviewDetailsBtn, { marginLeft: 8, backgroundColor: '#23a55a' }]}
+                            style={[
+                              styles.reviewDetailsBtn,
+                              { marginLeft: 8, backgroundColor: '#23a55a' },
+                            ]}
                           >
                             <Text style={{ color: '#fff', fontSize: 12, fontWeight: 'bold' }}>
                               {r.groupDeleted ? 'Mark as seen' : 'Keep'}
@@ -1367,16 +2168,6 @@ export default function DashboardScreen() {
                   ))
                 )}
               </ScrollView>
-            )}
-
-            {/* TAB 3: ADMIN CHAT */}
-            {adminTab === 'chat' && (
-              <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center' }}>
-                <Text style={{ color: '#f23f43', fontSize: 16, fontWeight: 'bold', marginBottom: 10 }}>🔒 #admin-lounge</Text>
-                <Text style={{ color: '#949ba4', textAlign: 'center', marginBottom: 20, paddingHorizontal: 20 }}>
-                  Admin chat is not available in the current API.
-                </Text>
-              </View>
             )}
           </View>
         </View>
@@ -1391,21 +2182,27 @@ export default function DashboardScreen() {
                   <TextInput
                     style={styles.modalInput}
                     value={adminEditForm.username}
-                    onChangeText={(username) => setAdminEditForm((previous) => ({ ...previous, username }))}
+                    onChangeText={(username) =>
+                      setAdminEditForm((previous) => ({ ...previous, username }))
+                    }
                     autoCapitalize="none"
                   />
                   <Text style={styles.settingsFieldLabel}>DISPLAY NAME</Text>
                   <TextInput
                     style={styles.modalInput}
                     value={adminEditForm.nickname}
-                    onChangeText={(nickname) => setAdminEditForm((previous) => ({ ...previous, nickname }))}
+                    onChangeText={(nickname) =>
+                      setAdminEditForm((previous) => ({ ...previous, nickname }))
+                    }
                     maxLength={32}
                   />
                   <Text style={styles.settingsFieldLabel}>EMAIL</Text>
                   <TextInput
                     style={styles.modalInput}
                     value={adminEditForm.email}
-                    onChangeText={(email) => setAdminEditForm((previous) => ({ ...previous, email }))}
+                    onChangeText={(email) =>
+                      setAdminEditForm((previous) => ({ ...previous, email }))
+                    }
                     autoCapitalize="none"
                     keyboardType="email-address"
                   />
@@ -1415,14 +2212,22 @@ export default function DashboardScreen() {
                       <TouchableOpacity
                         key={role}
                         onPress={() => setAdminEditForm((previous) => ({ ...previous, role }))}
-                        style={[styles.adminActionBtn, adminEditForm.role === role && styles.adminTabActive]}
+                        style={[
+                          styles.adminActionBtn,
+                          adminEditForm.role === role && styles.adminTabActive,
+                        ]}
                       >
                         <Text style={{ color: '#fff', fontSize: 12 }}>{role}</Text>
                       </TouchableOpacity>
                     ))}
                   </View>
                   {adminMessage ? (
-                    <Text style={{ color: adminMessage.startsWith('Success:') ? '#23a55a' : '#f23f43', marginVertical: 8 }}>
+                    <Text
+                      style={{
+                        color: adminMessage.startsWith('Success:') ? '#23a55a' : '#f23f43',
+                        marginVertical: 8,
+                      }}
+                    >
                       {adminMessage}
                     </Text>
                   ) : null}
@@ -1431,33 +2236,49 @@ export default function DashboardScreen() {
                     style={styles.modalConfirm}
                     disabled={adminFormLoading}
                   >
-                    <Text style={styles.modalConfirmText}>{adminFormLoading ? 'Saving…' : 'Save User'}</Text>
+                    <Text style={styles.modalConfirmText}>
+                      {adminFormLoading ? 'Saving…' : 'Save User'}
+                    </Text>
                   </TouchableOpacity>
                   <Text style={[styles.settingsFieldLabel, { marginTop: 16 }]}>SET NEW PASSWORD</Text>
                   <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 12 }}>
                     <TextInput
                       style={[styles.modalInput, { flex: 1, marginBottom: 0 }]}
                       value={adminEditForm.password}
-                      onChangeText={(password) => setAdminEditForm((previous) => ({ ...previous, password }))}
+                      onChangeText={(password) =>
+                        setAdminEditForm((previous) => ({ ...previous, password }))
+                      }
                       secureTextEntry={!showAdminEditPassword}
                       placeholder="At least 8 characters"
                       placeholderTextColor="#72767d"
                     />
-                    <TouchableOpacity onPress={() => setShowAdminEditPassword(!showAdminEditPassword)} style={{ paddingHorizontal: 10 }}>
-                      <Text style={{ color: '#00a8fc' }}>{showAdminEditPassword ? 'Hide' : 'Show'}</Text>
+                    <TouchableOpacity
+                      onPress={() => setShowAdminEditPassword(!showAdminEditPassword)}
+                      style={{ paddingHorizontal: 10 }}
+                    >
+                      <Text style={{ color: '#00a8fc' }}>
+                        {showAdminEditPassword ? 'Hide' : 'Show'}
+                      </Text>
                     </TouchableOpacity>
                   </View>
                   <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 12 }}>
                     <TextInput
                       style={[styles.modalInput, { flex: 1, marginBottom: 0 }]}
                       value={adminEditForm.confirmPassword}
-                      onChangeText={(confirmPassword) => setAdminEditForm((previous) => ({ ...previous, confirmPassword }))}
+                      onChangeText={(confirmPassword) =>
+                        setAdminEditForm((previous) => ({ ...previous, confirmPassword }))
+                      }
                       secureTextEntry={!showAdminEditConfirmPassword}
                       placeholder="Confirm new password"
                       placeholderTextColor="#72767d"
                     />
-                    <TouchableOpacity onPress={() => setShowAdminEditConfirmPassword(!showAdminEditConfirmPassword)} style={{ paddingHorizontal: 10 }}>
-                      <Text style={{ color: '#00a8fc' }}>{showAdminEditConfirmPassword ? 'Hide' : 'Show'}</Text>
+                    <TouchableOpacity
+                      onPress={() => setShowAdminEditConfirmPassword(!showAdminEditConfirmPassword)}
+                      style={{ paddingHorizontal: 10 }}
+                    >
+                      <Text style={{ color: '#00a8fc' }}>
+                        {showAdminEditConfirmPassword ? 'Hide' : 'Show'}
+                      </Text>
                     </TouchableOpacity>
                   </View>
                   <TouchableOpacity
@@ -1470,7 +2291,10 @@ export default function DashboardScreen() {
                     </Text>
                   </TouchableOpacity>
                   <View style={styles.modalActions}>
-                    <TouchableOpacity onPress={() => setEditingAdminUser(null)} disabled={adminFormLoading}>
+                    <TouchableOpacity
+                      onPress={() => setEditingAdminUser(null)}
+                      disabled={adminFormLoading}
+                    >
                       <Text style={styles.modalCancel}>Close</Text>
                     </TouchableOpacity>
                   </View>
@@ -1485,26 +2309,34 @@ export default function DashboardScreen() {
             <View style={[styles.modalBox, { maxHeight: '85%' }]}>
               <ScrollView keyboardShouldPersistTaps="handled">
                 <Text style={styles.modalTitle}>Create Admin Account</Text>
-                <Text style={styles.modalDesc}>The new administrator must verify their email before signing in.</Text>
+                <Text style={styles.modalDesc}>
+                  The new administrator must verify their email before signing in.
+                </Text>
                 <Text style={styles.settingsFieldLabel}>USERNAME</Text>
                 <TextInput
                   style={styles.modalInput}
                   value={newAdminForm.username}
-                  onChangeText={(username) => setNewAdminForm((previous) => ({ ...previous, username }))}
+                  onChangeText={(username) =>
+                    setNewAdminForm((previous) => ({ ...previous, username }))
+                  }
                   autoCapitalize="none"
                 />
                 <Text style={styles.settingsFieldLabel}>DISPLAY NAME</Text>
                 <TextInput
                   style={styles.modalInput}
                   value={newAdminForm.nickname}
-                  onChangeText={(nickname) => setNewAdminForm((previous) => ({ ...previous, nickname }))}
+                  onChangeText={(nickname) =>
+                    setNewAdminForm((previous) => ({ ...previous, nickname }))
+                  }
                   maxLength={32}
                 />
                 <Text style={styles.settingsFieldLabel}>EMAIL</Text>
                 <TextInput
                   style={styles.modalInput}
                   value={newAdminForm.email}
-                  onChangeText={(email) => setNewAdminForm((previous) => ({ ...previous, email }))}
+                  onChangeText={(email) =>
+                    setNewAdminForm((previous) => ({ ...previous, email }))
+                  }
                   autoCapitalize="none"
                   keyboardType="email-address"
                 />
@@ -1513,31 +2345,50 @@ export default function DashboardScreen() {
                   <TextInput
                     style={[styles.modalInput, { flex: 1, marginBottom: 0 }]}
                     value={newAdminForm.password}
-                    onChangeText={(password) => setNewAdminForm((previous) => ({ ...previous, password }))}
+                    onChangeText={(password) =>
+                      setNewAdminForm((previous) => ({ ...previous, password }))
+                    }
                     secureTextEntry={!showAdminCreatePassword}
                     placeholder="At least 8 characters"
                     placeholderTextColor="#72767d"
                   />
-                  <TouchableOpacity onPress={() => setShowAdminCreatePassword(!showAdminCreatePassword)} style={{ paddingHorizontal: 10 }}>
-                    <Text style={{ color: '#00a8fc' }}>{showAdminCreatePassword ? 'Hide' : 'Show'}</Text>
+                  <TouchableOpacity
+                    onPress={() => setShowAdminCreatePassword(!showAdminCreatePassword)}
+                    style={{ paddingHorizontal: 10 }}
+                  >
+                    <Text style={{ color: '#00a8fc' }}>
+                      {showAdminCreatePassword ? 'Hide' : 'Show'}
+                    </Text>
                   </TouchableOpacity>
                 </View>
                 <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 12 }}>
                   <TextInput
                     style={[styles.modalInput, { flex: 1, marginBottom: 0 }]}
                     value={newAdminForm.confirmPassword}
-                    onChangeText={(confirmPassword) => setNewAdminForm((previous) => ({ ...previous, confirmPassword }))}
+                    onChangeText={(confirmPassword) =>
+                      setNewAdminForm((previous) => ({ ...previous, confirmPassword }))
+                    }
                     secureTextEntry={!showAdminCreateConfirmPassword}
                     placeholder="Confirm password"
                     placeholderTextColor="#72767d"
                   />
-                  <TouchableOpacity onPress={() => setShowAdminCreateConfirmPassword(!showAdminCreateConfirmPassword)} style={{ paddingHorizontal: 10 }}>
-                    <Text style={{ color: '#00a8fc' }}>{showAdminCreateConfirmPassword ? 'Hide' : 'Show'}</Text>
+                  <TouchableOpacity
+                    onPress={() => setShowAdminCreateConfirmPassword(!showAdminCreateConfirmPassword)}
+                    style={{ paddingHorizontal: 10 }}
+                  >
+                    <Text style={{ color: '#00a8fc' }}>
+                      {showAdminCreateConfirmPassword ? 'Hide' : 'Show'}
+                    </Text>
                   </TouchableOpacity>
                 </View>
-                {adminMessage ? <Text style={{ color: '#f23f43', marginBottom: 8 }}>{adminMessage}</Text> : null}
+                {adminMessage ? (
+                  <Text style={{ color: '#f23f43', marginBottom: 8 }}>{adminMessage}</Text>
+                ) : null}
                 <View style={styles.modalActions}>
-                  <TouchableOpacity onPress={() => setShowCreateAdminModal(false)} disabled={adminFormLoading}>
+                  <TouchableOpacity
+                    onPress={() => setShowCreateAdminModal(false)}
+                    disabled={adminFormLoading}
+                  >
                     <Text style={styles.modalCancel}>Cancel</Text>
                   </TouchableOpacity>
                   <TouchableOpacity
@@ -1545,7 +2396,9 @@ export default function DashboardScreen() {
                     style={styles.modalConfirm}
                     disabled={adminFormLoading}
                   >
-                    <Text style={styles.modalConfirmText}>{adminFormLoading ? 'Creating…' : 'Create Admin'}</Text>
+                    <Text style={styles.modalConfirmText}>
+                      {adminFormLoading ? 'Creating…' : 'Create Admin'}
+                    </Text>
                   </TouchableOpacity>
                 </View>
               </ScrollView>
@@ -1558,9 +2411,19 @@ export default function DashboardScreen() {
           <View style={styles.modalOverlay}>
             {selectedReport && (
               <View style={styles.reportModalBox}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 16, alignSelf: 'center' }}>
+                <View
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 8,
+                    marginBottom: 16,
+                    alignSelf: 'center',
+                  }}
+                >
                   <Text style={{ fontSize: 20 }}>🚩</Text>
-                  <Text style={{ color: '#f2f3f5', fontSize: 18, fontWeight: 'bold' }}>Review Report #{selectedReport.id}</Text>
+                  <Text style={{ color: '#f2f3f5', fontSize: 18, fontWeight: 'bold' }}>
+                    Review Report #{selectedReport.id}
+                  </Text>
                 </View>
 
                 <View style={styles.reportDetailRow}>
@@ -1585,7 +2448,9 @@ export default function DashboardScreen() {
 
                 <View style={styles.reportDetailRow}>
                   <Text style={styles.reportDetailKey}>Flag Reason:</Text>
-                  <Text style={[styles.reportDetailVal, { color: '#f23f43', fontWeight: 'bold' }]}>{selectedReport.reason}</Text>
+                  <Text style={[styles.reportDetailVal, { color: '#f23f43', fontWeight: 'bold' }]}>
+                    {selectedReport.reason}
+                  </Text>
                 </View>
                 <View style={styles.reportDetailRow}>
                   <Text style={styles.reportDetailKey}>Status:</Text>
@@ -1596,26 +2461,49 @@ export default function DashboardScreen() {
                   </Text>
                 </View>
 
-                <Text style={{ color: '#949ba4', fontSize: 11, fontWeight: 'bold', marginTop: 12, marginBottom: 6, textTransform: 'uppercase' }}>Message Content</Text>
+                <Text
+                  style={{
+                    color: '#949ba4',
+                    fontSize: 11,
+                    fontWeight: 'bold',
+                    marginTop: 12,
+                    marginBottom: 6,
+                    textTransform: 'uppercase',
+                  }}
+                >
+                  Message Content
+                </Text>
                 <View style={styles.reportContentBox}>
                   <Text style={{ color: '#fff', fontSize: 14 }}>
-                    {selectedReport.status === 'deleted' ? '[Message removed by administrator]' : selectedReport.content}
+                    {selectedReport.status === 'deleted'
+                      ? '[Message removed by administrator]'
+                      : selectedReport.content}
                   </Text>
                 </View>
 
-                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 24 }}>
+                <View
+                  style={{
+                    flexDirection: 'row',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: 8,
+                    marginTop: 24,
+                  }}
+                >
                   <TouchableOpacity onPress={() => setSelectedReport(null)}>
-                    <Text style={{ color: '#f2f3f5', fontWeight: 'bold', fontSize: 14 }}>Close</Text>
+                    <Text style={{ color: '#f2f3f5', fontWeight: 'bold', fontSize: 13 }}>Close</Text>
                   </TouchableOpacity>
 
                   {selectedReport.status === 'pending' && (
-                    <View style={{ flexDirection: 'row', gap: 10 }}>
+                    <View style={{ flexDirection: 'row', gap: 6, flexShrink: 1 }}>
                       {selectedReport.groupDeleted ? (
                         <TouchableOpacity
                           onPress={() => void handleResolveReport(selectedReport, 'kept')}
                           style={styles.keepMessageBtn}
                         >
-                          <Text style={{ color: '#fff', fontSize: 13, fontWeight: 'bold' }}>Mark as seen</Text>
+                          <Text style={{ color: '#fff', fontSize: 11, fontWeight: 'bold' }}>
+                            Mark as seen
+                          </Text>
                         </TouchableOpacity>
                       ) : (
                         <>
@@ -1623,13 +2511,17 @@ export default function DashboardScreen() {
                             onPress={() => void handleResolveReport(selectedReport, 'kept')}
                             style={styles.keepMessageBtn}
                           >
-                            <Text style={{ color: '#fff', fontSize: 13, fontWeight: 'bold' }}>✓ Keep Message</Text>
+                            <Text style={{ color: '#fff', fontSize: 11, fontWeight: 'bold' }}>
+                              ✓ Keep
+                            </Text>
                           </TouchableOpacity>
                           <TouchableOpacity
                             onPress={() => void handleResolveReport(selectedReport, 'deleted')}
                             style={styles.getRidMessageBtn}
                           >
-                            <Text style={{ color: '#fff', fontSize: 13, fontWeight: 'bold' }}>🗑️ Delete Message</Text>
+                            <Text style={{ color: '#fff', fontSize: 11, fontWeight: 'bold' }}>
+                              🗑️ Delete
+                            </Text>
                           </TouchableOpacity>
                         </>
                       )}
@@ -1640,7 +2532,6 @@ export default function DashboardScreen() {
             )}
           </View>
         </Modal>
-
       </SafeAreaView>
     );
   }
@@ -1653,12 +2544,19 @@ export default function DashboardScreen() {
     `${f.name} ${f.username}`.toLowerCase().includes(searchQuery.toLowerCase())
   );
   const requestRows = [
-    ...incomingFriendRequests.map((friend) => ({ ...friend, requestDirection: 'incoming' as const })),
-    ...outgoingFriendRequests.map((friend) => ({ ...friend, requestDirection: 'outgoing' as const })),
+    ...incomingFriendRequests.map((friend) => ({
+      ...friend,
+      requestDirection: 'incoming' as const,
+    })),
+    ...outgoingFriendRequests.map((friend) => ({
+      ...friend,
+      requestDirection: 'outgoing' as const,
+    })),
   ];
-  const friendRows = friendsTab === 'friends'
-    ? filteredFriends.map((friend) => ({ ...friend, requestDirection: 'friend' as const }))
-    : requestRows;
+  const friendRows =
+    friendsTab === 'friends'
+      ? filteredFriends.map((friend) => ({ ...friend, requestDirection: 'friend' as const }))
+      : requestRows;
   const displayName = currentUser?.nickname || currentUser?.username || 'User';
   const maskEmail = (email?: string) => {
     if (!email || !email.includes('@')) return '••••••••';
@@ -1669,225 +2567,345 @@ export default function DashboardScreen() {
   return (
     <SafeAreaView style={styles.safeArea}>
       {dashboardLoading ? (
-        <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: '#1e1f22' }}>
+        <View
+          style={{
+            flex: 1,
+            justifyContent: 'center',
+            alignItems: 'center',
+            backgroundColor: '#1e1f22',
+          }}
+        >
           <Text style={{ color: '#f2f3f5' }}>Loading your Harmony account…</Text>
         </View>
       ) : (
-      <View style={styles.mainSplitContainer}>
-        {/* FAR-LEFT VERTICAL ICON RAIL */}
-        <View style={styles.leftRail}>
-          <TouchableOpacity
-            onPress={() => setSelectedRailId('dm')}
-            style={[styles.railIconBox, selectedRailId === 'dm' && styles.railIconBoxActive]}
-          >
-            <Text style={{ color: '#ffffff', fontWeight: 'bold', fontSize: 20 }}>H</Text>
-          </TouchableOpacity>
-
-          {currentUser?.status === 2 && (
+        <View style={styles.mainSplitContainer}>
+          {/* FAR-LEFT VERTICAL ICON RAIL */}
+          <View style={styles.leftRail}>
             <TouchableOpacity
-              onPress={() => setSelectedRailId('admin')}
-              style={[styles.railIconBox, { marginTop: 8, backgroundColor: '#383a40' }]}
+              onPress={() => setSelectedRailId('dm')}
+              style={[styles.railIconBox, selectedRailId === 'dm' && styles.railIconBoxActive]}
             >
-              <Text style={{ fontSize: 18 }}>🛡️</Text>
+              <Text style={{ color: '#ffffff', fontWeight: 'bold', fontSize: 20 }}>H</Text>
             </TouchableOpacity>
-          )}
 
-          <View style={styles.railDivider} />
+            {currentUser?.status === 2 && (
+              <TouchableOpacity
+                onPress={() => setSelectedRailId('admin')}
+                style={[styles.railIconBox, { marginTop: 8, backgroundColor: '#383a40' }]}
+              >
+                <Text style={{ fontSize: 18 }}>🛡️</Text>
+              </TouchableOpacity>
+            )}
 
-          <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ gap: 10 }}>
-            {groupChats.map((group) => {
-              const isSelected = selectedRailId === group.id;
-              return (
-                <TouchableOpacity
-                  key={group.id}
-                  onPress={() => setSelectedRailId(group.id)}
-                  style={[
-                    styles.railGroupBox,
-                    { backgroundColor: isSelected ? '#5865F2' : '#2b2d31' },
-                    isSelected && styles.railGroupSelected,
-                  ]}
-                >
-                  <Text style={styles.railGroupText}>{group.avatarText}</Text>
-                  {unreadConversationIds.includes(group.id) && (
-                    <View style={styles.unreadDot}><Text style={styles.unreadDotText}>!</Text></View>
-                  )}
-                </TouchableOpacity>
-              );
-            })}
+            <View style={styles.railDivider} />
 
-            <TouchableOpacity onPress={() => void openCreateGroup()} style={styles.railAddButton}>
-              <Text style={styles.railAddText}>+</Text>
-            </TouchableOpacity>
-          </ScrollView>
-        </View>
+            <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ gap: 10 }}>
+              {groupChats.map((group) => {
+                const isSelected = selectedRailId === group.id;
+                return (
+                  <TouchableOpacity
+                    key={group.id}
+                    onPress={() => setSelectedRailId(group.id)}
+                    style={[
+                      styles.railGroupBox,
+                      { backgroundColor: isSelected ? '#5865F2' : '#2b2d31' },
+                      isSelected && styles.railGroupSelected,
+                    ]}
+                  >
+                    <Text style={styles.railGroupText}>{group.avatarText}</Text>
+                    {unreadConversationIds.includes(group.id) && (
+                      <View style={styles.unreadDot}>
+                        <Text style={styles.unreadDotText}>!</Text>
+                      </View>
+                    )}
+                  </TouchableOpacity>
+                );
+              })}
 
-        {/* RIGHT CONTENT PANEL */}
-        <View style={styles.rightPanel}>
-          {selectedRailId === 'dm' ? (
-            <View style={{ flex: 1 }}>
-              <Text style={styles.panelTitle}>Messages</Text>
+              <TouchableOpacity onPress={() => void openCreateGroup()} style={styles.railAddButton}>
+                <Text style={styles.railAddText}>+</Text>
+              </TouchableOpacity>
+            </ScrollView>
+          </View>
 
-              {dashboardMessage ? <Text style={{ color: '#f0b232', marginBottom: 8 }}>{dashboardMessage}</Text> : null}
+          {/* RIGHT CONTENT PANEL */}
+          <View style={styles.rightPanel}>
+            {selectedRailId === 'dm' ? (
+              <View style={{ flex: 1 }}>
+                <Text style={styles.panelTitle}>Messages</Text>
 
-              <View style={styles.dmActionRow}>
-                <View style={styles.searchPill}>
-                  <Text style={{ color: '#949ba4', marginRight: 6 }}>🔍</Text>
-                  <TextInput
-                    style={styles.searchPillInput}
-                    placeholder="Search"
-                    placeholderTextColor="#949ba4"
-                    value={searchQuery}
-                    onChangeText={setSearchQuery}
-                  />
+                {dashboardMessage ? (
+                  <Text style={{ color: '#f0b232', marginBottom: 8 }}>{dashboardMessage}</Text>
+                ) : null}
+
+                <View style={styles.dmActionRow}>
+                  <View style={styles.searchPill}>
+                    <Text style={{ color: '#949ba4', marginRight: 6 }}>🔍</Text>
+                    <TextInput
+                      style={styles.searchPillInput}
+                      placeholder="Search"
+                      placeholderTextColor="#949ba4"
+                      value={searchQuery}
+                      onChangeText={setSearchQuery}
+                    />
+                  </View>
+
+                  <TouchableOpacity
+                    onPress={() => {
+                      setFriendRequestMessage('');
+                      setShowAddFriendModal(true);
+                    }}
+                    style={styles.addFriendPill}
+                  >
+                    <Text style={styles.addFriendPillText}>👥 Add Friends</Text>
+                  </TouchableOpacity>
                 </View>
 
-                <TouchableOpacity onPress={() => { setFriendRequestMessage(''); setShowAddFriendModal(true); }} style={styles.addFriendPill}>
-                  <Text style={styles.addFriendPillText}>👥 Add Friends</Text>
-                </TouchableOpacity>
-              </View>
+                <View style={{ flexDirection: 'row', gap: 8, marginBottom: 10 }}>
+                  <TouchableOpacity
+                    onPress={() => setFriendsTab('friends')}
+                    style={[styles.adminActionBtn, friendsTab === 'friends' && styles.adminTabActive]}
+                  >
+                    <Text style={{ color: '#fff', fontSize: 12 }}>
+                      Friends ({friends.length})
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    onPress={() => setFriendsTab('requests')}
+                    style={[styles.adminActionBtn, friendsTab === 'requests' && styles.adminTabActive]}
+                  >
+                    <Text style={{ color: '#fff', fontSize: 12 }}>
+                      Requests ({incomingFriendRequests.length + outgoingFriendRequests.length})
+                    </Text>
+                  </TouchableOpacity>
+                </View>
 
-              <View style={{ flexDirection: 'row', gap: 8, marginBottom: 10 }}>
-                <TouchableOpacity onPress={() => setFriendsTab('friends')} style={[styles.adminActionBtn, friendsTab === 'friends' && styles.adminTabActive]}>
-                  <Text style={{ color: '#fff', fontSize: 12 }}>Friends ({friends.length})</Text>
-                </TouchableOpacity>
-                <TouchableOpacity onPress={() => setFriendsTab('requests')} style={[styles.adminActionBtn, friendsTab === 'requests' && styles.adminTabActive]}>
-                  <Text style={{ color: '#fff', fontSize: 12 }}>Requests ({incomingFriendRequests.length + outgoingFriendRequests.length})</Text>
-                </TouchableOpacity>
-              </View>
-
-              <FlatList
-                data={friendRows}
-                keyExtractor={(item) => `${item.friendshipId}-${item.id}`}
-                contentContainerStyle={{ paddingBottom: 80 }}
-                ListEmptyComponent={
-                  <Text style={{ color: '#949ba4', textAlign: 'center', marginTop: 32 }}>
-                    {friendsTab === 'friends' ? 'No friends found.' : 'No pending friend requests.'}
-                  </Text>
-                }
-                renderItem={({ item }) => {
-                  if (item.requestDirection !== 'friend') {
-                    const isIncoming = item.requestDirection === 'incoming';
-                    return (
-                      <View style={styles.dmRow}>
-                        <View style={[styles.dmAvatar, { backgroundColor: item.color }]}>
-                          <Text style={styles.avatarLetter}>{item.avatarText}</Text>
-                        </View>
-                        <View style={{ flex: 1 }}>
-                          <Text style={styles.dmName}>{item.name}</Text>
-                          <Text style={styles.dmPreview}>{isIncoming ? 'Incoming friend request' : 'Outgoing request'}</Text>
-                        </View>
-                        {isIncoming ? (
-                          <View style={{ flexDirection: 'row', gap: 6 }}>
-                            <TouchableOpacity onPress={() => void handleFriendRequestAction(item, 'accept')} style={[styles.adminActionBtn, { backgroundColor: '#23a55a' }]}>
-                              <Text style={{ color: '#fff', fontSize: 11 }}>Accept</Text>
-                            </TouchableOpacity>
-                            <TouchableOpacity onPress={() => void handleFriendRequestAction(item, 'remove')} style={styles.adminActionBtn}>
-                              <Text style={{ color: '#fff', fontSize: 11 }}>Decline</Text>
-                            </TouchableOpacity>
-                          </View>
-                        ) : (
-                          <TouchableOpacity onPress={() => void handleFriendRequestAction(item, 'remove')} style={styles.adminActionBtn}>
-                            <Text style={{ color: '#fff', fontSize: 11 }}>Cancel</Text>
-                          </TouchableOpacity>
-                        )}
-                      </View>
-                    );
+                <FlatList
+                  data={friendRows}
+                  keyExtractor={(item) => `${item.friendshipId}-${item.id}`}
+                  contentContainerStyle={{ paddingBottom: 80 }}
+                  ListEmptyComponent={
+                    <Text style={{ color: '#949ba4', textAlign: 'center', marginTop: 32 }}>
+                      {friendsTab === 'friends'
+                        ? 'No friends found.'
+                        : 'No pending friend requests.'}
+                    </Text>
                   }
-                  const conversation = conversationRecords.find(
-                    (record) => record.type === 0 && record.members.includes(item.id)
-                  );
-                  return (
-                    <View style={styles.dmRow}>
-                      <TouchableOpacity onPress={() => void handleOpenDM(item)} style={{ flexDirection: 'row', alignItems: 'center', gap: 12, flex: 1, minWidth: 0 }}>
-                        <View style={[styles.dmAvatar, { backgroundColor: item.color }]}>
-                          <Text style={styles.avatarLetter}>{item.avatarText}</Text>
-                          {conversation && unreadConversationIds.includes(conversation.id) && (
-                            <View style={styles.unreadDot}><Text style={styles.unreadDotText}>!</Text></View>
+                  renderItem={({ item }) => {
+                    if (item.requestDirection !== 'friend') {
+                      const isIncoming = item.requestDirection === 'incoming';
+                      return (
+                        <View style={styles.dmRow}>
+                          <View style={[styles.dmAvatar, { backgroundColor: item.color }]}>
+                            <Text style={styles.avatarLetter}>{item.avatarText}</Text>
+                          </View>
+                          <View style={{ flex: 1 }}>
+                            <Text style={styles.dmName}>{item.name}</Text>
+                            <Text style={styles.dmPreview}>
+                              {isIncoming ? 'Incoming friend request' : 'Outgoing request'}
+                            </Text>
+                          </View>
+                          {isIncoming ? (
+                            <View style={{ flexDirection: 'row', gap: 6 }}>
+                              <TouchableOpacity
+                                onPress={() => void handleFriendRequestAction(item, 'accept')}
+                                style={[styles.adminActionBtn, { backgroundColor: '#23a55a' }]}
+                              >
+                                <Text style={{ color: '#fff', fontSize: 11 }}>Accept</Text>
+                              </TouchableOpacity>
+                              <TouchableOpacity
+                                onPress={() => void handleFriendRequestAction(item, 'remove')}
+                                style={styles.adminActionBtn}
+                              >
+                                <Text style={{ color: '#fff', fontSize: 11 }}>Decline</Text>
+                              </TouchableOpacity>
+                            </View>
+                          ) : (
+                            <TouchableOpacity
+                              onPress={() => void handleFriendRequestAction(item, 'remove')}
+                              style={styles.adminActionBtn}
+                            >
+                              <Text style={{ color: '#fff', fontSize: 11 }}>Cancel</Text>
+                            </TouchableOpacity>
                           )}
                         </View>
-                        <View style={{ flex: 1, minWidth: 0 }}>
-                          <View style={styles.dmRowTop}>
-                            <Text style={[styles.dmName, item.isBlocked && { color: '#949ba4' }]} numberOfLines={1}>{item.name}</Text>
-                            {conversation?.lastMessageAt && <Text style={styles.dmTime}>{formatTimestamp(conversation.lastMessageAt)}</Text>}
+                      );
+                    }
+                    const conversation = conversationRecords.find(
+                      (record) => record.type === 0 && record.members.includes(item.id)
+                    );
+                    const isBlockedFriend =
+                      Boolean(item.isBlocked) || blockedUserIdsRef.current.has(item.id);
+                    const isOnline =
+                      !isBlockedFriend &&
+                      (onlineUserIds.includes(item.id) ||
+                        (!hasPresenceSyncRef.current && item.isOnline === true));
+
+                    return (
+                      <View style={styles.dmRow}>
+                        <TouchableOpacity
+                          onPress={() => void handleOpenDM({ ...item, isBlocked: isBlockedFriend })}
+                          style={{
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            gap: 12,
+                            flex: 1,
+                            minWidth: 0,
+                          }}
+                        >
+                          <View style={[styles.dmAvatar, { backgroundColor: item.color }]}>
+                            <Text style={styles.avatarLetter}>{item.avatarText}</Text>
+                            <View
+                              style={[
+                                styles.statusDot,
+                                {
+                                  backgroundColor: isBlockedFriend
+                                    ? '#f23f43'
+                                    : isOnline
+                                      ? '#23a55a'
+                                      : '#80848e',
+                                },
+                              ]}
+                            />
+                            {conversation && unreadConversationIds.includes(conversation.id) && (
+                              <View style={styles.unreadDot}>
+                                <Text style={styles.unreadDotText}>!</Text>
+                              </View>
+                            )}
                           </View>
-                          <Text style={[styles.dmPreview, item.isBlocked && { color: '#f23f43' }]} numberOfLines={1}>
-                            {item.isBlocked ? 'Blocked' : `@${item.username} • Presence unavailable`}
-                          </Text>
-                        </View>
-                      </TouchableOpacity>
-                      <TouchableOpacity
-                        onPress={() => setProfileFriend(item)}
-                        style={{ width: 36, height: 36, borderRadius: 18, backgroundColor: '#383a40', alignItems: 'center', justifyContent: 'center' }}
-                        accessibilityLabel={`Manage ${item.name}`}
-                        hitSlop={8}
-                      >
-                        <Text style={{ color: '#fff', fontSize: 18 }}>⚙</Text>
-                      </TouchableOpacity>
-                    </View>
-                  );
-                }}
-              />
-            </View>
-          ) : (
-            selectedGroup && (
-              <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 80 }}>
-                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+                          <View style={{ flex: 1, minWidth: 0 }}>
+                            <View style={styles.dmRowTop}>
+                              <Text style={styles.dmName} numberOfLines={1}>
+                                {item.name}
+                              </Text>
+                              {conversation?.lastMessageAt && (
+                                <Text style={styles.dmTime}>
+                                  {formatTimestamp(conversation.lastMessageAt)}
+                                </Text>
+                              )}
+                            </View>
+                            <Text
+                              style={[
+                                styles.dmPreview,
+                                isBlockedFriend && { color: '#f23f43', fontWeight: '600' },
+                              ]}
+                              numberOfLines={1}
+                            >
+                              {isBlockedFriend
+                                ? `@${item.username} • Blocked`
+                                : `@${item.username} • ${isOnline ? 'Online' : 'Offline'}`}
+                            </Text>
+                          </View>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          onPress={() => {
+                            setFriendActionMessage('');
+                            setProfileFriend({ ...item, isBlocked: isBlockedFriend, isOnline });
+                          }}
+                          style={{
+                            width: 36,
+                            height: 36,
+                            borderRadius: 18,
+                            backgroundColor: '#383a40',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                          }}
+                          accessibilityLabel={`Manage ${item.name}`}
+                          hitSlop={8}
+                        >
+                          <Text style={{ color: '#fff', fontSize: 18 }}>⚙</Text>
+                        </TouchableOpacity>
+                      </View>
+                    );
+                  }}
+                />
+              </View>
+            ) : (
+              selectedGroup && (
+                <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 80 }}>
                   <Text style={styles.panelTitle}>{selectedGroup.name} ›</Text>
-                  <Text style={{ color: '#949ba4', fontSize: 10 }}>Invites unavailable</Text>
-                </View>
 
-                <Text style={{ color: '#949ba4', fontSize: 12, marginBottom: 14 }}>
-                  Groups use one shared conversation. Separate channels and adding members are not supported by the API.
-                </Text>
-                <Text style={styles.channelCategoryHeader}>Group Chat</Text>
-                {selectedGroup.channels.map((channel) => (
+                  <Text style={{ color: '#949ba4', fontSize: 12, marginBottom: 14 }}>
+                    Groups use one shared conversation ({selectedGroup.members.length}/10 members).
+                  </Text>
+                  <Text style={styles.channelCategoryHeader}>Group Chat</Text>
+                  {selectedGroup.channels.map((channel) => (
+                    <TouchableOpacity
+                      key={channel}
+                      onPress={() => void handleOpenGroup(selectedGroup)}
+                      style={styles.channelRow}
+                    >
+                      <Text style={styles.channelHash}>#</Text>
+                      <Text style={styles.channelName}>{channel} (shared)</Text>
+                    </TouchableOpacity>
+                  ))}
+                  <Text style={[styles.channelCategoryHeader, { marginTop: 16 }]}>Members</Text>
+                  {selectedGroup.members.map((member) => (
+                    <Text key={member.id} style={{ color: '#dbdee1', paddingVertical: 5 }}>
+                      {member.nickname || member.username}{' '}
+                      <Text style={{ color: '#949ba4' }}>@{member.username}</Text>
+                    </Text>
+                  ))}
                   <TouchableOpacity
-                    key={channel}
-                    onPress={() => void handleOpenGroup(selectedGroup)}
-                    style={styles.channelRow}
+                    onPress={() => void openAddGroupMembers(selectedGroup)}
+                    style={[styles.groupInviteBtn, { marginTop: 16, alignSelf: 'flex-start' }]}
                   >
-                    <Text style={styles.channelHash}>#</Text>
-                    <Text style={styles.channelName}>{channel} (shared)</Text>
+                    <Text style={{ color: '#fff', fontSize: 12, fontWeight: 'bold' }}>
+                      + Add Members
+                    </Text>
                   </TouchableOpacity>
-                ))}
-                <Text style={[styles.channelCategoryHeader, { marginTop: 16 }]}>Members</Text>
-                {selectedGroup.members.map((member) => (
-                  <Text key={member.id} style={{ color: '#dbdee1', paddingVertical: 5 }}>
-                    {member.nickname || member.username} <Text style={{ color: '#949ba4' }}>@{member.username}</Text>
-                  </Text>
-                ))}
-                <TouchableOpacity onPress={() => { setGroupActionError(''); setShowGroupActionModal(true); }} style={[styles.adminActionBtn, { marginTop: 14, alignSelf: 'flex-start', backgroundColor: selectedGroup.createdBy === String(currentUser?._id) ? '#f23f43' : '#383a40' }]}>
-                  <Text style={{ color: '#fff', fontWeight: 'bold' }}>
-                    {selectedGroup.createdBy === String(currentUser?._id) ? 'Delete Group' : 'Leave Group'}
-                  </Text>
-                </TouchableOpacity>
-              </ScrollView>
-            )
-          )}
-        </View>
+                  <TouchableOpacity
+                    onPress={() => {
+                      setGroupActionError('');
+                      setShowGroupActionModal(true);
+                    }}
+                    style={[
+                      styles.adminActionBtn,
+                      {
+                        marginTop: 10,
+                        alignSelf: 'flex-start',
+                        backgroundColor:
+                          selectedGroup.createdBy === extractId(currentUser?._id)
+                            ? '#f23f43'
+                            : '#383a40',
+                      },
+                    ]}
+                  >
+                    <Text style={{ color: '#fff', fontWeight: 'bold' }}>
+                      {selectedGroup.createdBy === extractId(currentUser?._id)
+                        ? 'Delete Group'
+                        : 'Leave Group'}
+                    </Text>
+                  </TouchableOpacity>
+                </ScrollView>
+              )
+            )}
+          </View>
 
-        {/* FLOATING BOTTOM USER PROFILE DOCK */}
-        <TouchableOpacity
-          onPress={() => setShowSettingsModal(true)}
-          activeOpacity={0.85}
-          style={styles.floatingProfileDock}
-        >
-          <View style={styles.dockAvatar}>
-            <Text style={styles.avatarLetter}>{displayName[0].toUpperCase()}</Text>
-          </View>
-          <View style={{ flex: 1 }}>
-            <Text style={styles.dockUsername}>{displayName}</Text>
-            <Text style={styles.dockSubtext}>@{currentUser?.username} • Settings</Text>
-          </View>
-          <Text style={{ fontSize: 18, color: '#b5bac1' }}>⚙️</Text>
-        </TouchableOpacity>
-      </View>
+          {/* FLOATING BOTTOM USER PROFILE DOCK */}
+          <TouchableOpacity
+            onPress={() => setShowSettingsModal(true)}
+            activeOpacity={0.85}
+            style={styles.floatingProfileDock}
+          >
+            <View style={styles.dockAvatar}>
+              <Text style={styles.avatarLetter}>{displayName[0].toUpperCase()}</Text>
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.dockUsername}>{displayName}</Text>
+              <Text style={styles.dockSubtext}>@{currentUser?.username} • Settings</Text>
+            </View>
+            <Text style={{ fontSize: 18, color: '#b5bac1' }}>⚙️</Text>
+          </TouchableOpacity>
+        </View>
       )}
 
       <Modal visible={showPasskeyPasswordModal} transparent animationType="fade">
         <View style={styles.modalOverlay}>
           <View style={styles.settingsModalBox}>
-            <Text style={styles.settingsModalHeader}>{passkeyToRemove ? 'Remove passkey' : 'Add passkey'}</Text>
+            <Text style={styles.settingsModalHeader}>
+              {passkeyToRemove ? 'Remove passkey' : 'Add passkey'}
+            </Text>
             <Text style={styles.settingsFieldLabel}>CURRENT PASSWORD</Text>
             <TextInput
               style={styles.modalInput}
@@ -1896,11 +2914,26 @@ export default function DashboardScreen() {
               onChangeText={setPasskeyPassword}
               autoCapitalize="none"
             />
-            {passkeyMessage ? <Text style={{ color: '#f23f43', marginTop: 8 }}>{passkeyMessage}</Text> : null}
-            <TouchableOpacity onPress={() => void handlePasskeyAction()} style={[styles.modalConfirm, { marginTop: 12 }]} disabled={passkeyBusy}>
-              <Text style={styles.modalConfirmText}>{passkeyBusy ? 'Please wait…' : 'Continue'}</Text>
+            {passkeyMessage ? (
+              <Text style={{ color: '#f23f43', marginTop: 8 }}>{passkeyMessage}</Text>
+            ) : null}
+            <TouchableOpacity
+              onPress={() => void handlePasskeyAction()}
+              style={[styles.modalConfirm, { marginTop: 12 }]}
+              disabled={passkeyBusy}
+            >
+              <Text style={styles.modalConfirmText}>
+                {passkeyBusy ? 'Please wait…' : 'Continue'}
+              </Text>
             </TouchableOpacity>
-            <TouchableOpacity onPress={() => { setShowPasskeyPasswordModal(false); setShowSettingsModal(true); setPasskeyPassword(''); }} style={{ marginTop: 12, alignItems: 'center' }}>
+            <TouchableOpacity
+              onPress={() => {
+                setShowPasskeyPasswordModal(false);
+                setShowSettingsModal(true);
+                setPasskeyPassword('');
+              }}
+              style={{ marginTop: 12, alignItems: 'center' }}
+            >
               <Text style={{ color: '#fff' }}>Cancel</Text>
             </TouchableOpacity>
           </View>
@@ -1912,7 +2945,10 @@ export default function DashboardScreen() {
       {/* ===================================================================== */}
       <Modal visible={showSettingsModal} transparent animationType="slide">
         <View style={styles.modalOverlay}>
-          <ScrollView style={{ width: '100%', maxWidth: 420, maxHeight: '90%' }} contentContainerStyle={styles.settingsModalBox}>
+          <ScrollView
+            style={{ width: '100%', maxWidth: 420, maxHeight: '90%' }}
+            contentContainerStyle={styles.settingsModalBox}
+          >
             <Text style={styles.settingsModalHeader}>User Settings</Text>
 
             <Text style={styles.settingsFieldLabel}>DISPLAY NAME</Text>
@@ -1933,32 +2969,57 @@ export default function DashboardScreen() {
               maxLength={32}
               placeholderTextColor="#72767d"
             />
-            <TouchableOpacity onPress={() => void handleSaveProfile()} style={[styles.modalConfirm, { marginTop: 8 }]} disabled={profileLoading}>
-              <Text style={styles.modalConfirmText}>{profileLoading ? 'Saving…' : 'Save Profile'}</Text>
+            <TouchableOpacity
+              onPress={() => void handleSaveProfile()}
+              style={[styles.modalConfirm, { marginTop: 8 }]}
+              disabled={profileLoading}
+            >
+              <Text style={styles.modalConfirmText}>
+                {profileLoading ? 'Saving…' : 'Save Profile'}
+              </Text>
             </TouchableOpacity>
-            {profileMessage ? <Text style={{ color: profileMessage === 'Profile updated.' ? '#23a55a' : '#f23f43', marginTop: 8 }}>{profileMessage}</Text> : null}
+            {profileMessage ? (
+              <Text
+                style={{
+                  color: profileMessage === 'Profile updated.' ? '#23a55a' : '#f23f43',
+                  marginTop: 8,
+                }}
+              >
+                {profileMessage}
+              </Text>
+            ) : null}
 
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+            <View
+              style={{
+                flexDirection: 'row',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+              }}
+            >
               <Text style={styles.settingsFieldLabel}>EMAIL</Text>
               <TouchableOpacity onPress={() => setRevealEmail(!revealEmail)}>
-                <Text style={{ color: '#00a8fc', fontSize: 12, fontWeight: 'bold' }}>{revealEmail ? 'Hide' : 'Reveal'}</Text>
+                <Text style={{ color: '#00a8fc', fontSize: 12, fontWeight: 'bold' }}>
+                  {revealEmail ? 'Hide' : 'Reveal'}
+                </Text>
               </TouchableOpacity>
             </View>
             <View style={styles.settingsInputCard}>
               <Text style={{ color: '#fff', fontSize: 14 }}>
-                {revealEmail ? currentUser?.email || 'Not available' : maskEmail(currentUser?.email)}
+                {revealEmail
+                  ? currentUser?.email || 'Not available'
+                  : maskEmail(currentUser?.email)}
               </Text>
-            </View>
-
-            <View style={styles.settingsInputCard}>
-              <Text style={{ color: '#949ba4', fontSize: 12 }}>Phone number is not available through the account API.</Text>
             </View>
 
             {currentUser?.status === 2 && (
               <View style={styles.adminControlsCard}>
                 <View style={{ flex: 1 }}>
-                  <Text style={{ color: '#fff', fontWeight: 'bold', fontSize: 14 }}>Admin Controls</Text>
-                  <Text style={{ color: '#949ba4', fontSize: 11, marginTop: 2 }}>Manage users, roles, and account statuses</Text>
+                  <Text style={{ color: '#fff', fontWeight: 'bold', fontSize: 14 }}>
+                    Admin Controls
+                  </Text>
+                  <Text style={{ color: '#949ba4', fontSize: 11, marginTop: 2 }}>
+                    Manage users, roles, and account statuses
+                  </Text>
                 </View>
                 <TouchableOpacity
                   onPress={() => {
@@ -1967,18 +3028,34 @@ export default function DashboardScreen() {
                   }}
                   style={styles.openAdminPanelBtn}
                 >
-                  <Text style={{ color: '#fff', fontSize: 12, fontWeight: 'bold' }}>Open Admin Panel</Text>
+                  <Text style={{ color: '#fff', fontSize: 12, fontWeight: 'bold' }}>
+                    Open Admin Panel
+                  </Text>
                 </TouchableOpacity>
               </View>
             )}
 
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginVertical: 12 }}>
-              <Text style={{ color: '#fff', fontSize: 14, fontWeight: '500' }}>Password & Security</Text>
+            <View
+              style={{
+                flexDirection: 'row',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                marginVertical: 12,
+              }}
+            >
+              <Text style={{ color: '#fff', fontSize: 14, fontWeight: '500' }}>
+                Password & Security
+              </Text>
               <TouchableOpacity
-                onPress={() => { setPasswordMessage(''); setShowChangePasswordModal(true); }}
+                onPress={() => {
+                  setPasswordMessage('');
+                  setShowChangePasswordModal(true);
+                }}
                 style={styles.changePasswordBtn}
               >
-                <Text style={{ color: '#fff', fontSize: 12, fontWeight: 'bold' }}>Change Password</Text>
+                <Text style={{ color: '#fff', fontSize: 12, fontWeight: 'bold' }}>
+                  Change Password
+                </Text>
               </TouchableOpacity>
             </View>
 
@@ -1986,25 +3063,60 @@ export default function DashboardScreen() {
               <View style={{ marginTop: 12 }}>
                 <Text style={styles.settingsFieldLabel}>PASSKEYS</Text>
                 <TouchableOpacity
-                  onPress={() => { setPasskeyMessage(''); setPasskeyToRemove(null); setPasskeyPassword(''); setShowSettingsModal(false); setShowPasskeyPasswordModal(true); }}
+                  onPress={() => {
+                    setPasskeyMessage('');
+                    setPasskeyToRemove(null);
+                    setPasskeyPassword('');
+                    setShowSettingsModal(false);
+                    setShowPasskeyPasswordModal(true);
+                  }}
                   style={styles.changePasswordBtn}
                 >
-                  <Text style={{ color: '#fff', fontSize: 12, fontWeight: 'bold' }}>Add passkey</Text>
+                  <Text style={{ color: '#fff', fontSize: 12, fontWeight: 'bold' }}>
+                    Add passkey
+                  </Text>
                 </TouchableOpacity>
                 {savedPasskeys.map((passkey) => (
-                  <View key={passkey.credentialId} style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 8 }}>
-                    <Text style={{ color: '#ddd', fontSize: 12 }}>Added {new Date(passkey.createdAt).toLocaleDateString()}</Text>
-                    <TouchableOpacity onPress={() => { setPasskeyMessage(''); setPasskeyToRemove(passkey.credentialId); setPasskeyPassword(''); setShowSettingsModal(false); setShowPasskeyPasswordModal(true); }}>
+                  <View
+                    key={passkey.credentialId}
+                    style={{
+                      flexDirection: 'row',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      marginTop: 8,
+                    }}
+                  >
+                    <Text style={{ color: '#ddd', fontSize: 12 }}>
+                      Added {new Date(passkey.createdAt).toLocaleDateString()}
+                    </Text>
+                    <TouchableOpacity
+                      onPress={() => {
+                        setPasskeyMessage('');
+                        setPasskeyToRemove(passkey.credentialId);
+                        setPasskeyPassword('');
+                        setShowSettingsModal(false);
+                        setShowPasskeyPasswordModal(true);
+                      }}
+                    >
                       <Text style={{ color: '#f23f43', fontSize: 12 }}>Remove</Text>
                     </TouchableOpacity>
                   </View>
                 ))}
-                {passkeyMessage ? <Text style={{ color: '#ddd', fontSize: 12, marginTop: 6 }}>{passkeyMessage}</Text> : null}
+                {passkeyMessage ? (
+                  <Text style={{ color: '#ddd', fontSize: 12, marginTop: 6 }}>{passkeyMessage}</Text>
+                ) : null}
               </View>
             ) : null}
 
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 14, alignItems: 'center' }}>
-              <TouchableOpacity onPress={handleLogout} style={styles.settingsLogoutBtn}>
+            <View
+              style={{
+                flexDirection: 'row',
+                justifyContent: 'space-between',
+                marginTop: 14,
+                alignItems: 'center',
+              }}
+            >
+              <TouchableOpacity onPress={() => void handleLogout()} style={styles.settingsLogoutBtn}>
                 <Text style={{ color: '#fff', fontWeight: 'bold', fontSize: 13 }}>Log Out</Text>
               </TouchableOpacity>
               <TouchableOpacity onPress={() => setShowSettingsModal(false)}>
@@ -2021,7 +3133,17 @@ export default function DashboardScreen() {
       <Modal visible={showChangePasswordModal} transparent animationType="fade">
         <View style={styles.modalOverlay}>
           <View style={styles.modalBox}>
-            <Text style={{ color: '#f2f3f5', fontSize: 20, fontWeight: 'bold', textAlign: 'center', marginBottom: 20 }}>Change Password</Text>
+            <Text
+              style={{
+                color: '#f2f3f5',
+                fontSize: 20,
+                fontWeight: 'bold',
+                textAlign: 'center',
+                marginBottom: 20,
+              }}
+            >
+              Change Password
+            </Text>
 
             <Text style={styles.settingsFieldLabel}>CURRENT PASSWORD</Text>
             <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 12 }}>
@@ -2032,7 +3154,10 @@ export default function DashboardScreen() {
                 value={currentPasswordInput}
                 onChangeText={setCurrentPasswordInput}
               />
-              <TouchableOpacity onPress={() => setShowCurrentPassword(!showCurrentPassword)} style={{ paddingHorizontal: 10 }}>
+              <TouchableOpacity
+                onPress={() => setShowCurrentPassword(!showCurrentPassword)}
+                style={{ paddingHorizontal: 10 }}
+              >
                 <Text style={{ color: '#00a8fc' }}>{showCurrentPassword ? 'Hide' : 'Show'}</Text>
               </TouchableOpacity>
             </View>
@@ -2046,7 +3171,10 @@ export default function DashboardScreen() {
                 value={newPasswordInput}
                 onChangeText={setNewPasswordInput}
               />
-              <TouchableOpacity onPress={() => setShowNewPassword(!showNewPassword)} style={{ paddingHorizontal: 10 }}>
+              <TouchableOpacity
+                onPress={() => setShowNewPassword(!showNewPassword)}
+                style={{ paddingHorizontal: 10 }}
+              >
                 <Text style={{ color: '#00a8fc' }}>{showNewPassword ? 'Hide' : 'Show'}</Text>
               </TouchableOpacity>
             </View>
@@ -2060,18 +3188,38 @@ export default function DashboardScreen() {
                 value={confirmPasswordInput}
                 onChangeText={setConfirmPasswordInput}
               />
-              <TouchableOpacity onPress={() => setShowConfirmPassword(!showConfirmPassword)} style={{ paddingHorizontal: 10 }}>
+              <TouchableOpacity
+                onPress={() => setShowConfirmPassword(!showConfirmPassword)}
+                style={{ paddingHorizontal: 10 }}
+              >
                 <Text style={{ color: '#00a8fc' }}>{showConfirmPassword ? 'Hide' : 'Show'}</Text>
               </TouchableOpacity>
             </View>
 
             {passwordMessage ? (
-              <Text style={{ color: passwordMessage === 'Password changed successfully.' ? '#23a55a' : '#f23f43', marginTop: 6 }}>
+              <Text
+                style={{
+                  color:
+                    passwordMessage === 'Password changed successfully.' ? '#23a55a' : '#f23f43',
+                  marginTop: 6,
+                }}
+              >
                 {passwordMessage}
               </Text>
             ) : null}
-            <View style={{ flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center', gap: 16, marginTop: 12 }}>
-              <TouchableOpacity onPress={() => setShowChangePasswordModal(false)} disabled={passwordLoading}>
+            <View
+              style={{
+                flexDirection: 'row',
+                justifyContent: 'flex-end',
+                alignItems: 'center',
+                gap: 16,
+                marginTop: 12,
+              }}
+            >
+              <TouchableOpacity
+                onPress={() => setShowChangePasswordModal(false)}
+                disabled={passwordLoading}
+              >
                 <Text style={styles.modalCancel}>Cancel</Text>
               </TouchableOpacity>
               <TouchableOpacity
@@ -2079,7 +3227,9 @@ export default function DashboardScreen() {
                 style={styles.modalConfirm}
                 disabled={passwordLoading}
               >
-                <Text style={styles.modalConfirmText}>{passwordLoading ? 'Updating…' : 'Update Password'}</Text>
+                <Text style={styles.modalConfirmText}>
+                  {passwordLoading ? 'Updating…' : 'Update Password'}
+                </Text>
               </TouchableOpacity>
             </View>
           </View>
@@ -2087,20 +3237,50 @@ export default function DashboardScreen() {
       </Modal>
 
       {/* ===================================================================== */}
-      {/* OTHER MODALS (Add Friend, Create Group)                               */}
+      {/* 3. FRIEND PROFILE, BLOCK/UNBLOCK, REMOVE, ADD FRIEND & GROUP MODALS   */}
       {/* ===================================================================== */}
       <Modal visible={!!profileFriend} transparent animationType="fade">
         <View style={styles.modalOverlay}>
           {profileFriend && (
             <View style={styles.modalBox}>
               <Text style={styles.modalTitle}>{profileFriend.name}</Text>
-              <Text style={{ color: '#00a8fc', textAlign: 'center', marginBottom: 12 }}>@{profileFriend.username}</Text>
+              <Text style={{ color: '#00a8fc', textAlign: 'center', marginBottom: 4 }}>
+                @{profileFriend.username}
+              </Text>
+              <Text
+                style={{
+                  color: profileFriend.isBlocked
+                    ? '#f23f43'
+                    : profileFriend.isOnline
+                      ? '#23a55a'
+                      : '#949ba4',
+                  textAlign: 'center',
+                  fontSize: 13,
+                  marginBottom: 14,
+                }}
+              >
+                {profileFriend.isBlocked
+                  ? 'Blocked User'
+                  : profileFriend.isOnline
+                    ? 'Online / Active'
+                    : 'Offline'}
+              </Text>
+              {friendActionMessage ? (
+                <Text style={{ color: '#f23f43', marginBottom: 10 }}>{friendActionMessage}</Text>
+              ) : null}
               <View style={{ gap: 10, marginBottom: 16 }}>
                 <TouchableOpacity
-                  onPress={handleToggleFriendBlock}
+                  onPress={() => void handleToggleFriendBlock()}
+                  disabled={friendActionLoading}
                   style={[styles.modalConfirm, { backgroundColor: '#383a40' }]}
                 >
-                  <Text style={styles.modalConfirmText}>{profileFriend.isBlocked ? 'Unblock User' : 'Block User'}</Text>
+                  <Text style={styles.modalConfirmText}>
+                    {friendActionLoading
+                      ? 'Saving…'
+                      : profileFriend.isBlocked
+                        ? 'Unblock User'
+                        : 'Block User'}
+                  </Text>
                 </TouchableOpacity>
                 <TouchableOpacity
                   onPress={() => {
@@ -2129,13 +3309,24 @@ export default function DashboardScreen() {
             <View style={styles.modalBox}>
               <Text style={styles.modalTitle}>Remove friend?</Text>
               <Text style={styles.modalDesc}>Remove {friendToRemove.name} from your friends?</Text>
-              {friendActionMessage ? <Text style={{ color: '#f23f43', marginBottom: 10 }}>{friendActionMessage}</Text> : null}
+              {friendActionMessage ? (
+                <Text style={{ color: '#f23f43', marginBottom: 10 }}>{friendActionMessage}</Text>
+              ) : null}
               <View style={styles.modalActions}>
-                <TouchableOpacity onPress={() => setFriendToRemove(null)} disabled={friendActionLoading}>
+                <TouchableOpacity
+                  onPress={() => setFriendToRemove(null)}
+                  disabled={friendActionLoading}
+                >
                   <Text style={styles.modalCancel}>Cancel</Text>
                 </TouchableOpacity>
-                <TouchableOpacity onPress={() => void handleRemoveFriend()} style={[styles.modalConfirm, { backgroundColor: '#f23f43' }]} disabled={friendActionLoading}>
-                  <Text style={styles.modalConfirmText}>{friendActionLoading ? 'Removing…' : 'Remove Friend'}</Text>
+                <TouchableOpacity
+                  onPress={() => void handleRemoveFriend()}
+                  style={[styles.modalConfirm, { backgroundColor: '#f23f43' }]}
+                  disabled={friendActionLoading}
+                >
+                  <Text style={styles.modalConfirmText}>
+                    {friendActionLoading ? 'Removing…' : 'Remove Friend'}
+                  </Text>
                 </TouchableOpacity>
               </View>
             </View>
@@ -2157,16 +3348,30 @@ export default function DashboardScreen() {
               autoCapitalize="none"
             />
             {friendRequestMessage ? (
-              <Text style={{ color: friendRequestMessage.startsWith('Request sent') ? '#23a55a' : '#f23f43', marginBottom: 10 }}>
+              <Text
+                style={{
+                  color: friendRequestMessage.startsWith('Request sent') ? '#23a55a' : '#f23f43',
+                  marginBottom: 10,
+                }}
+              >
                 {friendRequestMessage}
               </Text>
             ) : null}
             <View style={styles.modalActions}>
-              <TouchableOpacity onPress={() => setShowAddFriendModal(false)} disabled={friendRequestLoading}>
+              <TouchableOpacity
+                onPress={() => setShowAddFriendModal(false)}
+                disabled={friendRequestLoading}
+              >
                 <Text style={styles.modalCancel}>Cancel</Text>
               </TouchableOpacity>
-              <TouchableOpacity onPress={() => void handleAddFriend()} style={styles.modalConfirm} disabled={friendRequestLoading}>
-                <Text style={styles.modalConfirmText}>{friendRequestLoading ? 'Sending…' : 'Send Request'}</Text>
+              <TouchableOpacity
+                onPress={() => void handleAddFriend()}
+                style={styles.modalConfirm}
+                disabled={friendRequestLoading}
+              >
+                <Text style={styles.modalConfirmText}>
+                  {friendRequestLoading ? 'Sending…' : 'Send Request'}
+                </Text>
               </TouchableOpacity>
             </View>
           </View>
@@ -2177,7 +3382,9 @@ export default function DashboardScreen() {
         <View style={styles.modalOverlay}>
           <View style={styles.modalBox}>
             <Text style={styles.modalTitle}>Create Group</Text>
-            <Text style={styles.modalDesc}>Give your group a name and select 2–9 other members.</Text>
+            <Text style={styles.modalDesc}>
+              Give your group a name and select 2–9 other members.
+            </Text>
             <TextInput
               style={styles.modalInput}
               placeholder="Group Name"
@@ -2193,34 +3400,169 @@ export default function DashboardScreen() {
               {groupLoading ? (
                 <Text style={{ color: '#949ba4', padding: 10 }}>Loading eligible members…</Text>
               ) : eligibleUsers.length === 0 ? (
-                <Text style={{ color: '#949ba4', padding: 10 }}>No eligible members available.</Text>
-              ) : eligibleUsers.map((user) => {
-                const selected = selectedMemberIds.includes(user._id);
-                const atLimit = selectedMemberIds.length >= 9 && !selected;
-                return (
-                  <TouchableOpacity
-                    key={user._id}
-                    onPress={() => setSelectedMemberIds((previous) =>
-                      selected
-                        ? previous.filter((id) => id !== user._id)
-                        : previous.length < 9 ? [...previous, user._id] : previous
-                    )}
-                    disabled={atLimit || groupLoading || groupSaving}
-                    style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 9, opacity: atLimit ? 0.5 : 1 }}
-                  >
-                    <View style={{ width: 18, height: 18, borderWidth: 1, borderColor: selected ? '#5865F2' : '#949ba4', borderRadius: 3, backgroundColor: selected ? '#5865F2' : 'transparent', marginRight: 10 }} />
-                    <Text style={{ color: '#f2f3f5' }}>{user.username}</Text>
-                  </TouchableOpacity>
-                );
-              })}
+                <Text style={{ color: '#949ba4', padding: 10 }}>
+                  No eligible members available.
+                </Text>
+              ) : (
+                eligibleUsers.map((user) => {
+                  const selected = selectedMemberIds.includes(user._id);
+                  const atLimit = selectedMemberIds.length >= 9 && !selected;
+                  return (
+                    <TouchableOpacity
+                      key={user._id}
+                      onPress={() =>
+                        setSelectedMemberIds((previous) =>
+                          selected
+                            ? previous.filter((id) => id !== user._id)
+                            : previous.length < 9
+                              ? [...previous, user._id]
+                              : previous
+                        )
+                      }
+                      disabled={atLimit || groupLoading || groupSaving}
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        paddingVertical: 9,
+                        opacity: atLimit ? 0.5 : 1,
+                      }}
+                    >
+                      <View
+                        style={{
+                          width: 18,
+                          height: 18,
+                          borderWidth: 1,
+                          borderColor: selected ? '#5865F2' : '#949ba4',
+                          borderRadius: 3,
+                          backgroundColor: selected ? '#5865F2' : 'transparent',
+                          marginRight: 10,
+                        }}
+                      />
+                      <Text style={{ color: '#f2f3f5' }}>{user.username}</Text>
+                    </TouchableOpacity>
+                  );
+                })
+              )}
             </ScrollView>
-            {groupError ? <Text style={{ color: '#f23f43', marginBottom: 10 }}>{groupError}</Text> : null}
+            {groupError ? (
+              <Text style={{ color: '#f23f43', marginBottom: 10 }}>{groupError}</Text>
+            ) : null}
             <View style={styles.modalActions}>
-              <TouchableOpacity onPress={() => setShowCreateGroupModal(false)} disabled={groupSaving}>
+              <TouchableOpacity
+                onPress={() => setShowCreateGroupModal(false)}
+                disabled={groupSaving}
+              >
                 <Text style={styles.modalCancel}>Cancel</Text>
               </TouchableOpacity>
-              <TouchableOpacity onPress={() => void handleCreateGroup()} style={styles.modalConfirm} disabled={groupLoading || groupSaving}>
-                <Text style={styles.modalConfirmText}>{groupSaving ? 'Creating…' : 'Create'}</Text>
+              <TouchableOpacity
+                onPress={() => void handleCreateGroup()}
+                style={styles.modalConfirm}
+                disabled={groupLoading || groupSaving}
+              >
+                <Text style={styles.modalConfirmText}>
+                  {groupSaving ? 'Creating…' : 'Create'}
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* ADD MEMBERS TO EXISTING GROUP MODAL */}
+      <Modal visible={showAddMembersModal} transparent animationType="fade">
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalBox}>
+            <Text style={styles.modalTitle}>Add Members</Text>
+            <Text style={styles.modalDesc}>
+              Add members to {selectedGroup?.name || 'this group'} (
+              {selectedGroup?.members.length || 0}/10 in group).
+            </Text>
+            <Text style={{ color: '#b5bac1', fontSize: 12, marginBottom: 6 }}>
+              Selected: {selectedNewMemberIds.length}
+            </Text>
+            <ScrollView style={{ maxHeight: 220, marginBottom: 8 }} keyboardShouldPersistTaps="handled">
+              {addMembersLoading ? (
+                <Text style={{ color: '#949ba4', padding: 10 }}>Loading eligible members…</Text>
+              ) : addableUsers.length === 0 ? (
+                <Text style={{ color: '#949ba4', padding: 10 }}>
+                  No eligible members available to add.
+                </Text>
+              ) : (
+                addableUsers.map((user) => {
+                  const idStr = extractId(user._id);
+                  const maxAddable = Math.min(
+                    9,
+                    Math.max(0, 10 - (selectedGroup?.members.length || 0))
+                  );
+                  const selected = selectedNewMemberIds.includes(idStr);
+                  const atLimit = !selected && selectedNewMemberIds.length >= maxAddable;
+                  return (
+                    <TouchableOpacity
+                      key={idStr}
+                      onPress={() =>
+                        setSelectedNewMemberIds((previous) =>
+                          selected
+                            ? previous.filter((id) => id !== idStr)
+                            : previous.length < maxAddable
+                              ? [...previous, idStr]
+                              : previous
+                        )
+                      }
+                      disabled={atLimit || addMembersLoading || addingMembers}
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        paddingVertical: 9,
+                        opacity: atLimit ? 0.5 : 1,
+                      }}
+                    >
+                      <View
+                        style={{
+                          width: 18,
+                          height: 18,
+                          borderWidth: 1,
+                          borderColor: selected ? '#5865F2' : '#949ba4',
+                          borderRadius: 3,
+                          backgroundColor: selected ? '#5865F2' : 'transparent',
+                          marginRight: 10,
+                        }}
+                      />
+                      <Text style={{ color: '#f2f3f5' }}>
+                        {user.nickname || user.username}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })
+              )}
+            </ScrollView>
+            {addMembersError ? (
+              <Text style={{ color: '#f23f43', marginBottom: 10 }}>{addMembersError}</Text>
+            ) : null}
+            <View style={styles.modalActions}>
+              <TouchableOpacity
+                onPress={() => {
+                  setShowAddMembersModal(false);
+                  setAddMembersError('');
+                }}
+                disabled={addingMembers}
+              >
+                <Text style={styles.modalCancel}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => void handleAddGroupMembers()}
+                style={[
+                  styles.modalConfirm,
+                  (addMembersLoading || addingMembers || selectedNewMemberIds.length === 0) && {
+                    opacity: 0.6,
+                  },
+                ]}
+                disabled={
+                  addMembersLoading || addingMembers || selectedNewMemberIds.length === 0
+                }
+              >
+                <Text style={styles.modalConfirmText}>
+                  {addingMembers ? 'Adding…' : 'Add Members'}
+                </Text>
               </TouchableOpacity>
             </View>
           </View>
@@ -2231,20 +3573,37 @@ export default function DashboardScreen() {
         <View style={styles.modalOverlay}>
           <View style={styles.modalBox}>
             <Text style={styles.modalTitle}>
-              {selectedGroup?.createdBy === String(currentUser?._id) ? 'Delete group?' : 'Leave group?'}
+              {selectedGroup?.createdBy === extractId(currentUser?._id)
+                ? 'Delete group?'
+                : 'Leave group?'}
             </Text>
             <Text style={styles.modalDesc}>
-              {selectedGroup?.createdBy === String(currentUser?._id)
+              {selectedGroup?.createdBy === extractId(currentUser?._id)
                 ? `Delete "${selectedGroup.name}"? Reported messages and reports remain available to admins.`
                 : `Leave "${selectedGroup?.name}"? Your existing messages and reports will remain.`}
             </Text>
-            {groupActionError ? <Text style={{ color: '#f23f43', marginBottom: 10 }}>{groupActionError}</Text> : null}
+            {groupActionError ? (
+              <Text style={{ color: '#f23f43', marginBottom: 10 }}>{groupActionError}</Text>
+            ) : null}
             <View style={styles.modalActions}>
-              <TouchableOpacity onPress={() => setShowGroupActionModal(false)} disabled={groupActionLoading}>
+              <TouchableOpacity
+                onPress={() => setShowGroupActionModal(false)}
+                disabled={groupActionLoading}
+              >
                 <Text style={styles.modalCancel}>Cancel</Text>
               </TouchableOpacity>
-              <TouchableOpacity onPress={() => void handleGroupAction()} style={[styles.modalConfirm, { backgroundColor: '#f23f43' }]} disabled={groupActionLoading}>
-                <Text style={styles.modalConfirmText}>{groupActionLoading ? 'Saving…' : selectedGroup?.createdBy === String(currentUser?._id) ? 'Delete Group' : 'Leave Group'}</Text>
+              <TouchableOpacity
+                onPress={() => void handleGroupAction()}
+                style={[styles.modalConfirm, { backgroundColor: '#f23f43' }]}
+                disabled={groupActionLoading}
+              >
+                <Text style={styles.modalConfirmText}>
+                  {groupActionLoading
+                    ? 'Saving…'
+                    : selectedGroup?.createdBy === extractId(currentUser?._id)
+                      ? 'Delete Group'
+                      : 'Leave Group'}
+                </Text>
               </TouchableOpacity>
             </View>
           </View>
@@ -2257,43 +3616,170 @@ export default function DashboardScreen() {
 const styles = StyleSheet.create({
   safeArea: { flex: 1, backgroundColor: '#1e1f22' },
   mainSplitContainer: { flex: 1, flexDirection: 'row', backgroundColor: '#1e1f22' },
-  leftRail: { width: 68, backgroundColor: '#1e1f22', alignItems: 'center', paddingTop: 25, paddingBottom: 85 },
-  railIconBox: { width: 48, height: 48, borderRadius: 24, backgroundColor: '#2b2d31', justifyContent: 'center', alignItems: 'center' },
+  leftRail: {
+    width: 68,
+    backgroundColor: '#1e1f22',
+    alignItems: 'center',
+    paddingTop: 25,
+    paddingBottom: 85,
+  },
+  railIconBox: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    backgroundColor: '#2b2d31',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
   railIconBoxActive: { backgroundColor: '#5865F2', borderRadius: 16 },
   railDivider: { width: 32, height: 2, backgroundColor: '#35363c', marginVertical: 10 },
-  railGroupBox: { width: 48, height: 48, borderRadius: 24, justifyContent: 'center', alignItems: 'center', position: 'relative' },
+  railGroupBox: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    justifyContent: 'center',
+    alignItems: 'center',
+    position: 'relative',
+  },
   railGroupSelected: { borderRadius: 16 },
   railGroupText: { color: '#ffffff', fontWeight: 'bold', fontSize: 15 },
-  unreadDot: { position: 'absolute', right: -3, top: -3, width: 18, height: 18, borderRadius: 9, backgroundColor: '#f23f43', justifyContent: 'center', alignItems: 'center', borderWidth: 2, borderColor: '#2b2d31' },
+  unreadDot: {
+    position: 'absolute',
+    right: -3,
+    top: -3,
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    backgroundColor: '#f23f43',
+    justifyContent: 'center',
+    alignItems: 'center',
+    borderWidth: 2,
+    borderColor: '#2b2d31',
+  },
   unreadDotText: { color: '#fff', fontSize: 10, fontWeight: 'bold', lineHeight: 12 },
-  railAddButton: { width: 48, height: 48, borderRadius: 24, backgroundColor: '#2b2d31', justifyContent: 'center', alignItems: 'center', marginTop: 4 },
+  railAddButton: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    backgroundColor: '#2b2d31',
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginTop: 4,
+  },
   railAddText: { color: '#23a55a', fontSize: 24, fontWeight: 'bold' },
-  rightPanel: { flex: 1, backgroundColor: '#2b2d31', borderTopLeftRadius: 20, paddingHorizontal: 16, paddingTop: 25 },
+  rightPanel: {
+    flex: 1,
+    backgroundColor: '#2b2d31',
+    borderTopLeftRadius: 20,
+    paddingHorizontal: 16,
+    paddingTop: 25,
+  },
   panelTitle: { color: '#f2f3f5', fontSize: 20, fontWeight: 'bold', marginBottom: 5 },
   dmActionRow: { flexDirection: 'row', gap: 8, marginBottom: 16 },
-  searchPill: { flex: 1, flexDirection: 'row', alignItems: 'center', backgroundColor: '#1e1f22', borderRadius: 20, paddingHorizontal: 12, height: 38 },
+  searchPill: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#1e1f22',
+    borderRadius: 20,
+    paddingHorizontal: 12,
+    height: 38,
+  },
   searchPillInput: { flex: 1, color: '#f2f3f5', fontSize: 14 },
-  addFriendPill: { backgroundColor: '#383a40', borderRadius: 20, paddingHorizontal: 14, height: 38, justifyContent: 'center', alignItems: 'center' },
+  addFriendPill: {
+    backgroundColor: '#383a40',
+    borderRadius: 20,
+    paddingHorizontal: 14,
+    height: 38,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
   addFriendPillText: { color: '#f2f3f5', fontWeight: '600', fontSize: 13 },
-  groupInviteBtn: { backgroundColor: '#5865F2', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 6 },
+  groupInviteBtn: {
+    backgroundColor: '#5865F2',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 6,
+  },
   dmRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 10, gap: 12 },
-  dmAvatar: { width: 44, height: 44, borderRadius: 22, justifyContent: 'center', alignItems: 'center', position: 'relative' },
+  dmAvatar: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    justifyContent: 'center',
+    alignItems: 'center',
+    position: 'relative',
+  },
   avatarLetter: { color: '#ffffff', fontWeight: 'bold', fontSize: 17 },
-  statusDot: { width: 12, height: 12, borderRadius: 6, position: 'absolute', bottom: 0, right: 0, borderWidth: 2, borderColor: '#2b2d31' },
+  statusDot: {
+    width: 12,
+    height: 12,
+    borderRadius: 6,
+    position: 'absolute',
+    bottom: 0,
+    right: 0,
+    borderWidth: 2,
+    borderColor: '#2b2d31',
+  },
   dmRowTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   dmName: { color: '#f2f3f5', fontWeight: 'bold', fontSize: 15 },
   dmTime: { color: '#949ba4', fontSize: 11 },
   dmPreview: { color: '#949ba4', fontSize: 13, marginTop: 2 },
-  channelCategoryHeader: { color: '#949ba4', fontSize: 12, fontWeight: 'bold', textTransform: 'uppercase', marginBottom: 8 },
-  channelRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 10, paddingHorizontal: 10, borderRadius: 8, gap: 10 },
+  channelCategoryHeader: {
+    color: '#949ba4',
+    fontSize: 12,
+    fontWeight: 'bold',
+    textTransform: 'uppercase',
+    marginBottom: 8,
+  },
+  channelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 10,
+    paddingHorizontal: 10,
+    borderRadius: 8,
+    gap: 10,
+  },
   channelHash: { color: '#949ba4', fontSize: 18, fontWeight: 'bold' },
   channelName: { color: '#dbdee1', fontSize: 16, fontWeight: '500' },
-  floatingProfileDock: { position: 'absolute', bottom: 55, left: 12, right: 12, height: 60, backgroundColor: '#1e1f22', borderRadius: 30, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, gap: 12, borderWidth: 1, borderColor: '#35363c', elevation: 6 },
-  dockAvatar: { width: 40, height: 40, borderRadius: 20, backgroundColor: '#5865F2', justifyContent: 'center', alignItems: 'center', position: 'relative' },
+  floatingProfileDock: {
+    position: 'absolute',
+    bottom: 55,
+    left: 12,
+    right: 12,
+    height: 60,
+    backgroundColor: '#1e1f22',
+    borderRadius: 30,
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 12,
+    gap: 12,
+    borderWidth: 1,
+    borderColor: '#35363c',
+    elevation: 6,
+  },
+  dockAvatar: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: '#5865F2',
+    justifyContent: 'center',
+    alignItems: 'center',
+    position: 'relative',
+  },
   dockUsername: { color: '#f2f3f5', fontWeight: 'bold', fontSize: 14 },
   dockSubtext: { color: '#949ba4', fontSize: 12 },
   chatScreenContainer: { flex: 1, backgroundColor: '#313338' },
-  chatHeader: { height: 56, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, borderBottomWidth: 1, borderBottomColor: '#232428', backgroundColor: '#2b2d31', gap: 12 },
+  chatHeader: {
+    height: 56,
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: '#232428',
+    backgroundColor: '#2b2d31',
+    gap: 12,
+  },
   backButton: { padding: 6 },
   backArrow: { color: '#f2f3f5', fontSize: 24, fontWeight: 'bold' },
   chatHeaderTitle: { color: '#f2f3f5', fontSize: 17, fontWeight: 'bold' },
@@ -2301,50 +3787,242 @@ const styles = StyleSheet.create({
   chatFeedContent: { padding: 16 },
   emptyChatText: { color: '#949ba4', textAlign: 'center', marginTop: 40, fontSize: 14 },
   messageRow: { flexDirection: 'row', gap: 12, marginBottom: 16 },
-  messageAvatar: { width: 38, height: 38, borderRadius: 19, backgroundColor: '#5865F2', justifyContent: 'center', alignItems: 'center' },
+  messageAvatar: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: '#5865F2',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
   messageMetaRow: { flexDirection: 'row', alignItems: 'baseline', gap: 8 },
   messageSender: { color: '#f2f3f5', fontWeight: 'bold', fontSize: 15 },
   messageTime: { color: '#949ba4', fontSize: 11 },
   messageBody: { color: '#dbdee1', fontSize: 15, marginTop: 2, lineHeight: 20 },
-  chatInputWrapper: { flexDirection: 'row', alignItems: 'center', padding: 10, backgroundColor: '#2b2d31', borderTopWidth: 1, borderTopColor: '#232428', gap: 8 },
-  chatTextInput: { flex: 1, backgroundColor: '#383a40', borderRadius: 20, paddingHorizontal: 16, paddingVertical: 10, color: '#f2f3f5', fontSize: 15 },
-  sendButton: { backgroundColor: '#5865F2', borderRadius: 20, paddingHorizontal: 16, paddingVertical: 10 },
+  chatInputWrapper: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: 10,
+    backgroundColor: '#2b2d31',
+    borderTopWidth: 1,
+    borderTopColor: '#232428',
+    gap: 8,
+  },
+  chatTextInput: {
+    flex: 1,
+    backgroundColor: '#383a40',
+    borderRadius: 20,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    color: '#f2f3f5',
+    fontSize: 15,
+  },
+  sendButton: {
+    backgroundColor: '#5865F2',
+    borderRadius: 20,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+  },
   sendButtonText: { color: '#ffffff', fontWeight: 'bold', fontSize: 14 },
-  adminHeaderRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 },
-  adminModeBadge: { backgroundColor: '#f23f43', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 4 },
-  adminTabsRow: { flexDirection: 'row', gap: 2, marginBottom: 14 },
-  adminTabBtn: { backgroundColor: '#383a40', paddingHorizontal: 10, paddingVertical: 8, borderRadius: 6, flex: 1, alignItems: 'center' },
+  adminHeaderRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 14,
+  },
+  adminModeBadge: {
+    backgroundColor: '#f23f43',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 4,
+  },
+  adminTabsRow: { flexDirection: 'row', gap: 8, marginBottom: 14 },
+  adminTabBtn: {
+    backgroundColor: '#383a40',
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 6,
+    flex: 1,
+    alignItems: 'center',
+  },
   adminTabActive: { backgroundColor: '#5865F2' },
-  adminSearchBox: { backgroundColor: '#1e1f22', borderRadius: 6, padding: 10, marginBottom: 12 },
-  adminUserCard: { backgroundColor: '#1e1f22', borderRadius: 8, padding: 12, marginBottom: 10, borderWidth: 1, borderColor: '#35363c' },
-  adminBadge: { backgroundColor: '#5865F2', color: '#fff', fontSize: 9, paddingHorizontal: 4, paddingVertical: 2, borderRadius: 3, overflow: 'hidden' },
+  adminSearchBox: {
+    backgroundColor: '#1e1f22',
+    borderRadius: 6,
+    padding: 10,
+    marginBottom: 12,
+  },
+  adminUserCard: {
+    backgroundColor: '#1e1f22',
+    borderRadius: 8,
+    padding: 12,
+    marginBottom: 10,
+    borderWidth: 1,
+    borderColor: '#35363c',
+  },
+  adminBadge: {
+    backgroundColor: '#5865F2',
+    color: '#fff',
+    fontSize: 9,
+    paddingHorizontal: 4,
+    paddingVertical: 2,
+    borderRadius: 3,
+    overflow: 'hidden',
+  },
   statusPill: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 4 },
-  adminActionBtn: { backgroundColor: '#383a40', paddingHorizontal: 12, paddingVertical: 6, borderRadius: 4 },
-  adminReportCard: { backgroundColor: '#1e1f22', borderRadius: 8, padding: 14, marginBottom: 12, borderWidth: 1, borderColor: '#f23f43' },
-  reportedContentBox: { backgroundColor: '#2b2d31', padding: 10, borderRadius: 6, marginTop: 6, borderLeftWidth: 3, borderLeftColor: '#f23f43' },
-  reviewDetailsBtn: { backgroundColor: '#383a40', paddingHorizontal: 14, paddingVertical: 7, borderRadius: 6 },
-  settingsModalBox: { backgroundColor: '#313338', borderRadius: 12, padding: 20, width: '100%', maxWidth: 420 },
-  settingsModalHeader: { color: '#f2f3f5', fontSize: 20, fontWeight: 'bold', marginBottom: 16, textAlign: 'center' },
-  settingsFieldLabel: { color: '#949ba4', fontSize: 11, fontWeight: 'bold', marginBottom: 4, marginTop: 10 },
-  settingsInputCard: { backgroundColor: '#1e1f22', borderRadius: 6, padding: 12, borderWidth: 1, borderColor: '#111214' },
-  adminControlsCard: { backgroundColor: '#1e1f22', borderRadius: 8, padding: 12, marginTop: 14, flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderColor: '#f23f43' },
-  openAdminPanelBtn: { backgroundColor: '#f23f43', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 6 },
-  changePasswordBtn: { backgroundColor: '#5865F2', paddingHorizontal: 12, paddingVertical: 6, borderRadius: 6 },
-  settingsLogoutBtn: { backgroundColor: '#f23f43', paddingHorizontal: 16, paddingVertical: 8, borderRadius: 6 },
-  reportModalBox: { backgroundColor: '#313338', borderRadius: 12, padding: 20, width: '100%', maxWidth: 420 },
-  reportDetailRow: { flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 4 },
+  adminActionBtn: {
+    backgroundColor: '#383a40',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 4,
+  },
+  adminReportCard: {
+    backgroundColor: '#1e1f22',
+    borderRadius: 8,
+    padding: 14,
+    marginBottom: 12,
+    borderWidth: 1,
+    borderColor: '#f23f43',
+  },
+  reportedContentBox: {
+    backgroundColor: '#2b2d31',
+    padding: 10,
+    borderRadius: 6,
+    marginTop: 6,
+    borderLeftWidth: 3,
+    borderLeftColor: '#f23f43',
+  },
+  reviewDetailsBtn: {
+    backgroundColor: '#383a40',
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 6,
+  },
+  settingsModalBox: {
+    backgroundColor: '#313338',
+    borderRadius: 12,
+    padding: 20,
+    width: '100%',
+    maxWidth: 420,
+  },
+  settingsModalHeader: {
+    color: '#f2f3f5',
+    fontSize: 20,
+    fontWeight: 'bold',
+    marginBottom: 16,
+    textAlign: 'center',
+  },
+  settingsFieldLabel: {
+    color: '#949ba4',
+    fontSize: 11,
+    fontWeight: 'bold',
+    marginBottom: 4,
+    marginTop: 10,
+  },
+  settingsInputCard: {
+    backgroundColor: '#1e1f22',
+    borderRadius: 6,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: '#111214',
+  },
+  adminControlsCard: {
+    backgroundColor: '#1e1f22',
+    borderRadius: 8,
+    padding: 12,
+    marginTop: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: '#f23f43',
+  },
+  openAdminPanelBtn: {
+    backgroundColor: '#f23f43',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 6,
+  },
+  changePasswordBtn: {
+    backgroundColor: '#5865F2',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 6,
+  },
+  settingsLogoutBtn: {
+    backgroundColor: '#f23f43',
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    borderRadius: 6,
+  },
+  reportModalBox: {
+    backgroundColor: '#313338',
+    borderRadius: 12,
+    padding: 20,
+    width: '100%',
+    maxWidth: 420,
+  },
+  reportDetailRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    paddingVertical: 4,
+  },
   reportDetailKey: { color: '#949ba4', fontSize: 13, fontWeight: '600' },
   reportDetailVal: { color: '#f2f3f5', fontSize: 13, fontWeight: '500' },
-  reportContentBox: { backgroundColor: '#1e1f22', padding: 12, borderRadius: 6, borderWidth: 1, borderColor: '#f23f43' },
-  keepMessageBtn: { backgroundColor: '#23a55a', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 6 },
-  getRidMessageBtn: { backgroundColor: '#f23f43', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 6 },
-  modalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.75)', justifyContent: 'center', alignItems: 'center', padding: 20 },
-  modalBox: { backgroundColor: '#313338', borderRadius: 12, padding: 24, width: '100%', maxWidth: 380 },
+  reportContentBox: {
+    backgroundColor: '#1e1f22',
+    padding: 12,
+    borderRadius: 6,
+    borderWidth: 1,
+    borderColor: '#f23f43',
+  },
+  keepMessageBtn: {
+    backgroundColor: '#23a55a',
+    paddingHorizontal: 8,
+    paddingVertical: 6,
+    borderRadius: 6,
+  },
+  getRidMessageBtn: {
+    backgroundColor: '#f23f43',
+    paddingHorizontal: 8,
+    paddingVertical: 6,
+    borderRadius: 6,
+  },
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.75)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 20,
+  },
+  modalBox: {
+    backgroundColor: '#313338',
+    borderRadius: 12,
+    padding: 24,
+    width: '100%',
+    maxWidth: 380,
+  },
   modalTitle: { color: '#f2f3f5', fontSize: 18, fontWeight: 'bold', marginBottom: 6 },
   modalDesc: { color: '#949ba4', fontSize: 14, marginBottom: 16 },
-  modalInput: { backgroundColor: '#1e1f22', borderRadius: 6, padding: 12, color: '#f2f3f5', fontSize: 15, marginBottom: 12 },
-  modalActions: { flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center', gap: 16 },
+  modalInput: {
+    backgroundColor: '#1e1f22',
+    borderRadius: 6,
+    padding: 12,
+    color: '#f2f3f5',
+    fontSize: 15,
+    marginBottom: 12,
+  },
+  modalActions: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    alignItems: 'center',
+    gap: 16,
+  },
   modalCancel: { color: '#b5bac1', fontSize: 14, fontWeight: '600' },
-  modalConfirm: { backgroundColor: '#5865F2', paddingHorizontal: 16, paddingVertical: 10, borderRadius: 6 },
+  modalConfirm: {
+    backgroundColor: '#5865F2',
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderRadius: 6,
+  },
   modalConfirmText: { color: '#ffffff', fontWeight: 'bold', fontSize: 14 },
 });
